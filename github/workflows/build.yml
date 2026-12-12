@@ -1,0 +1,65 @@
+name: Build and Package
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bin: target/release/pack
+            out: side-linux.zip
+          - os: macos-latest
+            bin: target/release/pack
+            out: side-macos.zip
+          - os: windows-latest
+            bin: target/release/pack.exe
+            out: side-windows.zip
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --release
+
+      - name: Build release binaries
+        run: cargo build --release
+
+      - name: Verify pack binary exists
+        shell: bash
+        run: |
+          if [ ! -f "${{ matrix.bin }}" ]; then
+            echo "::error::Binary not found: ${{ matrix.bin }}"
+            exit 1
+          fi
+
+      - name: Run pack
+        run: ${{ matrix.bin }} target/release scripts ${{ matrix.out }}
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.out }}
+          path: ${{ matrix.out }}
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: ${{ matrix.out }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

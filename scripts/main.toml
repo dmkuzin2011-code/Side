@@ -1,0 +1,6 @@
+[modules]
+[syntax]
+allowed_protocols = ["tcp","udp"]
+blocked_ports = [22]
+[aliases]
+[containers]

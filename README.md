@@ -1,5 +1,5 @@
 <div align="center">
-    <img src="homunculus.png" width=300 height=300>
+    <img src="assets/homunculus.png" width=300 height=300>
 </div>
 
 [![Rust](https://img.shields.io/badge/Rust-7A0D25?style=flat&logo=rust&logoColor=white)](https://rust-lang.org)

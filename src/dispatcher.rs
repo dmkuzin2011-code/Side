@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
-
+use std::process::ExitCode;
 
 use crate::args::{AliasAction, ARGS, Commands};
 use crate::config::{AppConfig, CONFIG};
@@ -27,53 +27,61 @@ const C_CYAN: &str = "\x1b[36m";
 // ScriptEntry lives in config.rs, ProxyRoute lives in proxy.rs
 
 
-pub fn dispatcher() {
+pub fn dispatcher() -> ExitCode {
     if ARGS.version {
         let ver: &str = option_env!("GIT_VERSION").unwrap_or("dev(or you don`t have a git)");
         CONSOLE.print(&format!("{ver}"));
-        return;
+        return ExitCode::from(0);
     }
 
     match &ARGS.command {
         Some(Commands::Init) => {
             if let Err(e) = cmd_init() {
                 CONSOLE.print(&format!("{C_RED}[ERROR]{C_RESET} {e}"));
+                return ExitCode::from(1);
             }
         }
         Some(Commands::Alias { action }) => {
             if let Err(e) = cmd_alias(action) {
                 CONSOLE.print(&format!("{C_RED}[ERROR]{C_RESET} {e}"));
+                return ExitCode::from(1);
             }
         }
         Some(Commands::Bin { name, args }) => {
             if let Err(e) = run_external_bin(name, args) {
                 CONSOLE.print(&format!("{C_RED}[ERROR]{C_RESET} {e}"));
+                return ExitCode::from(1);
             }
         }
         Some(Commands::Proxy { nginx, output, container }) => {
             if let Err(e) = cmd_proxy(*nginx, output.clone(), *container) {
                 CONSOLE.print(&format!("{C_RED}[ERROR]{C_RESET} {e}"));
+                return ExitCode::from(1);
             }
         }
         Some(Commands::Run { target, dry_run }) => {
             if let Err(e) = cmd_run(target, *dry_run) {
                 CONSOLE.print(&format!("{C_RED}[ERROR]{C_RESET} {e}"));
+                return ExitCode::from(1);
             }
         }
         None => {
             CONSOLE.print(&format!(
                 "{C_BOLD}side{C_RESET} — automation tool\n\
-{C_BOLD}Commands:{C_RESET}\
-  {C_CYAN}init{C_RESET}                           — initialization (scripts/, bin/ in current directory)\
-  {C_CYAN}run <target> [--dry-run]{C_RESET}        — run a script/alias or .side file\
-  {C_CYAN}alias add <name> <target>{C_RESET}       — remember an alias\
-  {C_CYAN}alias list{C_RESET}                      — show all remembered aliases\
-  {C_CYAN}alias remove <name>{C_RESET}             — remove an alias\
-  {C_CYAN}bin <name> [args...]{C_RESET}            — run a binary from bin folder\
-  {C_CYAN}proxy [--nginx | --container]{C_RESET} — route traffic with nginx or container TCP proxy",
+                 {C_BOLD}Commands:{C_RESET}\
+                 {C_CYAN}init{C_RESET}                           — initialization (scripts/, bin/ in current directory)\
+                 {C_CYAN}run <target> [--dry-run]{C_RESET}        — run a script/alias or .side file\
+                 {C_CYAN}alias add <name> <target>{C_RESET}       — remember an alias\
+                 {C_CYAN}alias list{C_RESET}                      — show all remembered aliases\
+                 {C_CYAN}alias remove <name>{C_RESET}             — remove an alias\
+                 {C_CYAN}bin <name> [args...]{C_RESET}            — run a binary from bin folder\
+                 {C_CYAN}proxy [--nginx | --container]{C_RESET} — route traffic with nginx or container TCP proxy",
             ));
+            return ExitCode::from(1);
+            
         }
-    }
+    };
+    ExitCode::from(0)
 }
 
 /// Initialize the tool: create scripts/ and bin/ in the current working directory

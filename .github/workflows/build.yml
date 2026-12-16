@@ -47,7 +47,7 @@ jobs:
           fi
 
       - name: Run pack
-        run: ${{ matrix.bin }} target/release scripts ${{ matrix.out }}
+        run: ${{ matrix.bin }} target/release ${{ matrix.out }}
 
       - name: Upload zip artifact
         uses: actions/upload-artifact@v4

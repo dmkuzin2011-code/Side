@@ -7,20 +7,19 @@ use zip::{CompressionMethod, ZipWriter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 4 {
-        eprintln!("Usage: pack <bin_dir> <scripts_dir> <output.zip>");
-        std::process::exit(1);
-    }
-
-    let bin_dir = Path::new(&args[1]);
-    let scripts_dir = Path::new(&args[2]);
-    let output = &args[3];
+    let (bin_dir, scripts_dir, output) = match args.len() {
+        // pack <bin_dir> <output.zip>
+        3 => (Path::new(&args[1]), None, &args[2]),
+        // pack <bin_dir> <scripts_dir> <output.zip>
+        4 => (Path::new(&args[1]), Some(Path::new(&args[2])), &args[3]),
+        _ => {
+            eprintln!("Usage: pack <bin_dir> [scripts_dir] <output.zip>");
+            std::process::exit(1);
+        }
+    };
 
     if !bin_dir.is_dir() {
         return Err(format!("Binary directory not found: {}", bin_dir.display()).into());
-    }
-    if !scripts_dir.is_dir() {
-        return Err(format!("Scripts directory not found: {}", scripts_dir.display()).into());
     }
 
     let file = File::create(output)?;
@@ -46,8 +45,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 2. Recursively add all files from the scripts directory
-    add_dir_recursive(&mut zip, scripts_dir, "scripts", options)?;
+    // 2. Recursively add all files from the scripts directory (optional)
+    if let Some(scripts_dir) = scripts_dir {
+        if scripts_dir.is_dir() {
+            add_dir_recursive(&mut zip, scripts_dir, "scripts", options)?;
+        } else {
+            println!(
+                "Skipping scripts directory (not found): {}",
+                scripts_dir.display()
+            );
+        }
+    }
 
     zip.finish()?;
     println!("Created archive: {}", output);

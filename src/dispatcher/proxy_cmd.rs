@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{ensure_initialized, CONSOLE};
+use super::{CONSOLE, ensure_initialized};
 use crate::config::AppConfig;
 use crate::proxy;
 use rich_rust::markup::escape;
@@ -11,6 +11,10 @@ pub fn cmd_proxy(
     output: PathBuf,
     container: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if nginx && container {
+        return Err("--nginx and --container cannot be used together".into());
+    }
+
     let proxy_path = AppConfig::scripts_dir().join("proxy.toml");
     if !proxy_path.exists() {
         ensure_initialized()?;
@@ -32,19 +36,7 @@ pub fn cmd_proxy(
 
     if nginx {
         proxy::write_nginx_config(&routes, &output)?;
-        CONSOLE.print(&format!(
-            "[green]Nginx config written to {}[/]",
-            escape(&output.display().to_string())
-        ));
-        CONSOLE.print("[bold]Docker + nginx setup:[/]");
-        CONSOLE.print(&format!(
-            "  1. Copy the config: [cyan]cp {} /etc/nginx/side-proxy.conf[/]",
-            escape(&output.display().to_string())
-        ));
-        CONSOLE.print(
-            "  2. Add to nginx.conf http block: [cyan]include /etc/nginx/side-proxy.conf;[/]",
-        );
-        CONSOLE.print("  3. Reload nginx: [cyan]nginx -s reload[/]");
+        print_nginx_instructions(&output);
         return Ok(());
     }
 
@@ -72,24 +64,23 @@ pub fn cmd_proxy(
             escape(loc)
         ));
     }
-    let nginx_out = if output.as_os_str().is_empty() {
-        PathBuf::from("scripts/side-proxy.conf")
-    } else {
-        output
-    };
-    proxy::write_nginx_config(&routes, &nginx_out)?;
+    proxy::write_nginx_config(&routes, &output)?;
+    print_nginx_instructions(&output);
+    CONSOLE.print("  4. For container-internal TCP proxy: [cyan]side proxy --container[/]");
+    Ok(())
+}
+
+fn print_nginx_instructions(output: &std::path::Path) {
     CONSOLE.print(&format!(
         "[green]Nginx config written to {}[/]",
-        escape(&nginx_out.display().to_string())
+        escape(&output.display().to_string())
     ));
     CONSOLE.print("[bold]Docker + nginx setup:[/]");
-    CONSOLE.print(
-        "  1. Copy the config: [cyan]cp scripts/side-proxy.conf /etc/nginx/side-proxy.conf[/]",
-    );
-    CONSOLE.print("  2. Add to nginx.conf http block: [cyan]include /etc/nginx/side-proxy.conf;[/]");
+    CONSOLE.print(&format!(
+        "  1. Copy [cyan]{}[/] to [cyan]/etc/nginx/side-proxy.conf[/]",
+        escape(&output.display().to_string())
+    ));
+    CONSOLE
+        .print("  2. Add to nginx.conf http block: [cyan]include /etc/nginx/side-proxy.conf;[/]");
     CONSOLE.print("  3. Reload nginx: [cyan]nginx -s reload[/]");
-    CONSOLE.print(
-        "  4. For container-internal TCP proxy: [cyan]side proxy --container[/]",
-    );
-    Ok(())
 }

@@ -4,10 +4,10 @@ use std::sync::LazyLock;
 
 use crate::args::{ARGS, Commands};
 use crate::config::AppConfig;
+use rich_rust::Console;
 use rich_rust::markup::escape;
 use rich_rust::renderables::{Column, Table};
 use rich_rust::style::Style;
-use rich_rust::Console;
 
 mod alias;
 mod bin;
@@ -19,8 +19,8 @@ pub(crate) static CONSOLE: LazyLock<Console> = LazyLock::new(Console::new);
 
 pub fn dispatcher() -> ExitCode {
     if ARGS.version {
-        let ver: &str = option_env!("GIT_VERSION").unwrap_or("dev(or you don`t have a git)");
-        CONSOLE.print(&format!("{ver}"));
+        let ver: &str = option_env!("GIT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        CONSOLE.print(&format!("side {ver}"));
         return ExitCode::from(0);
     }
 
@@ -33,10 +33,14 @@ pub fn dispatcher() -> ExitCode {
             output,
             container,
         }) => proxy_cmd::cmd_proxy(*nginx, output.clone(), *container),
-        Some(Commands::Run { target, dry_run }) => run::cmd_run(target, *dry_run),
+        Some(Commands::Run {
+            target,
+            dry_run,
+            extra_args,
+        }) => run::cmd_run(target, *dry_run, extra_args),
         None => {
             print_help();
-            return ExitCode::from(1);
+            return ExitCode::from(0);
         }
     };
 
@@ -60,7 +64,7 @@ fn print_help() {
         "initialization (scripts/, bin/ in current directory)",
     ]);
     table.add_row_cells([
-        "run <target> [--dry-run]",
+        "run <target> [--dry-run] [-- <args...>]",
         "run a script/alias or .side file",
     ]);
     table.add_row_cells(["alias add <name> <target>", "remember an alias"]);

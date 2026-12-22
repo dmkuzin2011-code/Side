@@ -1,61 +1,82 @@
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{ensure_initialized, CONSOLE};
+use super::{CONSOLE, ensure_initialized};
 use crate::config::{AppConfig, CONFIG};
 use rich_rust::markup::escape;
 
 /// Run a named script/alias or a .side file path
-pub fn cmd_run(target: &str, dry_run: bool) -> Result<(), Box<dyn std::error::Error>> {
-    // 1. alias from config (remembered between runs)
+pub fn cmd_run(
+    target: &str,
+    dry_run: bool,
+    extra_args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. resolve the alias chain from config (remembered between runs)
     let target = {
         let cfg = CONFIG.lock().unwrap();
-        cfg.resolve_alias(target)
-            .cloned()
-            .unwrap_or_else(|| target.to_string())
+        let mut current = target.to_string();
+        let mut seen = HashSet::new();
+        while let Some(next) = cfg.resolve_alias(&current) {
+            if !seen.insert(current.clone()) {
+                return Err(format!("Alias cycle detected: {current}").into());
+            }
+            current = next.clone();
+        }
+        current
     };
 
     // 2. if target is an existing file, run it directly (.side syntax)
     if Path::new(&target).exists() {
-        return run_script_file(&target, dry_run);
+        return run_script_file(&target, dry_run, extra_args);
     }
 
     // 3. look up script in scripts/main.toml next to the current directory
     ensure_initialized()?;
-    let scripts = AppConfig::load_scripts();
+    let scripts = AppConfig::load_scripts()?;
     let entry = scripts
         .get(&target)
         .ok_or_else(|| format!("Script/alias not found: {target}"))?;
 
     match (&entry.bin, &entry.file) {
         (Some(bin), _) => {
-            let args: Vec<&str> = entry
-                .args
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .map(|s| s.as_str())
-                .collect();
+            let mut args: Vec<String> = entry.args.clone().unwrap_or_default();
+            args.extend(extra_args.iter().cloned());
             run_binary_cmd(bin, &args, dry_run)
         }
         (None, Some(file)) => {
-            let path = file
-                .to_str()
-                .ok_or_else(|| format!("Invalid script path: {:?}", file))?;
-            run_script_file(path, dry_run)
+            let path = resolve_script_path(file)?;
+            run_script_file(&path.to_string_lossy(), dry_run, extra_args)
         }
         _ => Err(format!("Script {target} has neither bin nor file").into()),
     }
 }
 
+/// Resolve a script file: absolute paths and paths relative to the current
+/// directory are used as-is, otherwise scripts/ is tried next.
+fn resolve_script_path(file: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if file.is_absolute() || file.exists() {
+        return Ok(file.to_path_buf());
+    }
+    let candidate = AppConfig::scripts_dir().join(file);
+    if candidate.exists() {
+        return Ok(candidate);
+    }
+    Err(format!("Script file not found: {}", file.display()).into())
+}
+
 /// Execute a binary command (from scripts/main.toml [script] entries)
 fn run_binary_cmd(
     bin: &str,
-    args: &[&str],
+    args: &[String],
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cmdline = format!("{} {}", bin, args.join(" "));
+    let cmdline = if args.is_empty() {
+        bin.to_string()
+    } else {
+        format!("{bin} {}", args.join(" "))
+    };
     if dry_run {
         CONSOLE.print(&format!("[yellow]\\[DRY-RUN][/] {}", escape(&cmdline)));
         return Ok(());
@@ -102,7 +123,11 @@ fn split_args(line: &str) -> Result<Vec<String>, String> {
 }
 
 /// Run a .side script file line by line
-fn run_script_file(path: &str, dry_run: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_script_file(
+    path: &str,
+    dry_run: bool,
+    extra_args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let content = fs::read_to_string(path)?;
     for (idx, line) in content.lines().enumerate() {
         let line = line.trim();
@@ -117,8 +142,13 @@ fn run_script_file(path: &str, dry_run: bool) -> Result<(), Box<dyn std::error::
         }
 
         let command = &tokens[0];
-        let args = &tokens[1..];
-        let cmdline = tokens.join(" ");
+        let mut args: Vec<String> = tokens[1..].to_vec();
+        args.extend(extra_args.iter().cloned());
+        let cmdline = if args.is_empty() {
+            command.clone()
+        } else {
+            format!("{command} {}", args.join(" "))
+        };
 
         if dry_run {
             CONSOLE.print(&format!(
@@ -136,7 +166,7 @@ fn run_script_file(path: &str, dry_run: bool) -> Result<(), Box<dyn std::error::
         ));
 
         let status = Command::new(command)
-            .args(args)
+            .args(&args)
             .status()
             .map_err(|e| format!("Line [{}] failed to start `{command}`: {e}", idx + 1))?;
 
@@ -150,4 +180,36 @@ fn run_script_file(path: &str, dry_run: bool) -> Result<(), Box<dyn std::error::
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_args_handles_quotes_and_spaces() {
+        assert_eq!(
+            split_args(r#"echo "Hello, World!" 'a b'"#).unwrap(),
+            vec!["echo", "Hello, World!", "a b"]
+        );
+    }
+
+    #[test]
+    fn split_args_handles_escaped_quote() {
+        assert_eq!(
+            split_args(r#"echo "say \"hi\"""#).unwrap(),
+            vec!["echo", "say \"hi\""]
+        );
+    }
+
+    #[test]
+    fn split_args_reports_unclosed_quote() {
+        assert!(split_args("echo \"oops").is_err());
+        assert!(split_args("echo 'oops").is_err());
+    }
+
+    #[test]
+    fn split_args_empty_line() {
+        assert!(split_args("   ").unwrap().is_empty());
+    }
 }

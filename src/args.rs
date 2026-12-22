@@ -1,6 +1,6 @@
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(about, long_about = None, disable_version_flag = true)]
@@ -19,11 +19,13 @@ pub enum Commands {
         target: String,
         #[arg(long)]
         dry_run: bool,
+        /// Extra arguments passed to the script (place them after `--`)
+        #[arg(last = true, allow_hyphen_values = true)]
+        extra_args: Vec<String>,
     },
 
     /// Initialize the tool: create scripts/ and bin/ in the current directory
     Init,
-
 
     /// Manage remembered aliases
     Alias {
@@ -34,19 +36,21 @@ pub enum Commands {
     /// Run a binary from the bin folder with its own functionality
     Bin {
         name: String,
+        /// Arguments for the binary; leading `-`/`--` flags are passed through
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
 
     /// Proxy traffic: use routes from config and work alongside nginx or run container-internal forwarding
     Proxy {
         /// Generate nginx config snippet instead of running the container proxy
-        #[arg(long)]
+        #[arg(long, conflicts_with = "container")]
         nginx: bool,
         /// Output path for generated nginx config (default: scripts/side-proxy.conf)
         #[arg(long, default_value = "scripts/side-proxy.conf")]
         output: PathBuf,
         /// Run container-internal TCP proxy (works alongside nginx for local container traffic)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "nginx")]
         container: bool,
     },
 }
@@ -54,16 +58,11 @@ pub enum Commands {
 #[derive(Subcommand, Debug)]
 pub enum AliasAction {
     /// Remember an alias: side alias add <name> <target>
-    Add {
-        name: String,
-        target: String,
-    },
+    Add { name: String, target: String },
     /// Show all remembered aliases
     List,
     /// Remove an alias: side alias remove <name>
-    Remove {
-        name: String,
-    },
+    Remove { name: String },
 }
 
 pub static ARGS: LazyLock<Args> = LazyLock::new(Args::parse);

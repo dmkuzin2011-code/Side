@@ -24,8 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let file = File::create(output)?;
     let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     // 1. All files from the binary directory (top level only)
     for entry in fs::read_dir(bin_dir)? {
@@ -35,7 +34,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let name = path.file_name().unwrap().to_str().unwrap();
             // Skip the pack binary itself and build artifacts
             if name.starts_with("pack")
-                || path.extension().map_or(false, |ext| ext == "d" || ext == "rlib")
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext == "d" || ext == "rlib")
             {
                 continue;
             }

@@ -1,5 +1,6 @@
 [package]
 name = "side"
+version = "0.1.0"
 edition = "2024"
 
 [dependencies]
@@ -8,8 +9,12 @@ rich_rust = "0.2.4"
 zip =  {version = "9.9.0", default-features = false, features = ["deflate"]}
 serde = {version = "1.0", features = ["derive"]}
 toml="0.8"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "signal", "sync", "macros"] }
 dirs = "5.0"
 [[bin]]
 name = "pack"
 path = "src/bin/pack.rs"
+
+[profile.release]
+lto = true
+strip = true

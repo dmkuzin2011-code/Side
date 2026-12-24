@@ -13,7 +13,7 @@ mod alias;
 mod bin;
 mod init;
 mod proxy_cmd;
-mod run;
+pub mod siderunner;
 
 pub(crate) static CONSOLE: LazyLock<Console> = LazyLock::new(Console::new);
 
@@ -37,7 +37,7 @@ pub fn dispatcher() -> ExitCode {
             target,
             dry_run,
             extra_args,
-        }) => run::cmd_run(target, *dry_run, extra_args),
+        }) => siderunner::etc::cmd_run(target, *dry_run, extra_args),
         None => {
             print_help();
             return ExitCode::from(0);

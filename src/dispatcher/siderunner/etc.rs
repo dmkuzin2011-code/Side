@@ -1,9 +1,9 @@
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{CONSOLE, ensure_initialized};
+use super::run::run_script_file;
+use super::super::{CONSOLE, ensure_initialized};
 use crate::config::{AppConfig, CONFIG};
 use rich_rust::markup::escape;
 
@@ -72,6 +72,7 @@ fn run_binary_cmd(
     args: &[String],
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let write_on = CONFIG.lock().unwrap().settings.write_on;
     let cmdline = if args.is_empty() {
         bin.to_string()
     } else {
@@ -81,7 +82,9 @@ fn run_binary_cmd(
         CONSOLE.print(&format!("[yellow]\\[DRY-RUN][/] {}", escape(&cmdline)));
         return Ok(());
     }
-    CONSOLE.print(&format!("[green]$ [/]{}", escape(&cmdline)));
+    if write_on{
+        CONSOLE.print(&format!("[green]$ [/]{}", escape(&cmdline)));
+    }
     let status = Command::new(bin).args(args).status()?;
     if !status.success() {
         return Err(format!("Command `{cmdline}` exited with code {:?}", status.code()).into());
@@ -89,7 +92,8 @@ fn run_binary_cmd(
     Ok(())
 }
 
-fn split_args(line: &str) -> Result<Vec<String>, String> {
+#[allow(dead_code)]
+pub fn split_args(line: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut in_single = false;
@@ -120,96 +124,4 @@ fn split_args(line: &str) -> Result<Vec<String>, String> {
         args.push(current);
     }
     Ok(args)
-}
-
-/// Run a .side script file line by line
-fn run_script_file(
-    path: &str,
-    dry_run: bool,
-    extra_args: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let content = fs::read_to_string(path)?;
-    for (idx, line) in content.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        let tokens = split_args(line).map_err(|e| format!("Line [{}]: {e}", idx + 1))?;
-
-        if tokens.is_empty() {
-            continue;
-        }
-
-        let command = &tokens[0];
-        let mut args: Vec<String> = tokens[1..].to_vec();
-        args.extend(extra_args.iter().cloned());
-        let cmdline = if args.is_empty() {
-            command.clone()
-        } else {
-            format!("{command} {}", args.join(" "))
-        };
-
-        if dry_run {
-            CONSOLE.print(&format!(
-                "[yellow]\\[DRY-RUN][/] [{}] {}",
-                idx + 1,
-                escape(&cmdline)
-            ));
-            continue;
-        }
-
-        CONSOLE.print(&format!(
-            "[blue]\\[{}][/] [green]$ [/]{}",
-            idx + 1,
-            escape(&cmdline)
-        ));
-
-        let status = Command::new(command)
-            .args(&args)
-            .status()
-            .map_err(|e| format!("Line [{}] failed to start `{command}`: {e}", idx + 1))?;
-
-        if !status.success() {
-            return Err(format!(
-                "Line [{}] `{cmdline}` exited with code {:?}",
-                idx + 1,
-                status.code()
-            )
-            .into());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_args_handles_quotes_and_spaces() {
-        assert_eq!(
-            split_args(r#"echo "Hello, World!" 'a b'"#).unwrap(),
-            vec!["echo", "Hello, World!", "a b"]
-        );
-    }
-
-    #[test]
-    fn split_args_handles_escaped_quote() {
-        assert_eq!(
-            split_args(r#"echo "say \"hi\"""#).unwrap(),
-            vec!["echo", "say \"hi\""]
-        );
-    }
-
-    #[test]
-    fn split_args_reports_unclosed_quote() {
-        assert!(split_args("echo \"oops").is_err());
-        assert!(split_args("echo 'oops").is_err());
-    }
-
-    #[test]
-    fn split_args_empty_line() {
-        assert!(split_args("   ").unwrap().is_empty());
-    }
 }

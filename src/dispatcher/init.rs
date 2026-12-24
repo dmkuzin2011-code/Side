@@ -34,6 +34,9 @@ name = "build"
 bin = "cargo"
 args = ["build", "--release"]
 
+[settings]
+write_on = off
+
 [[script]]
 name = "test"
 bin = "cargo"

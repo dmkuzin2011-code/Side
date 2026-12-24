@@ -22,11 +22,19 @@ pub struct ScriptEntry {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub write_on: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     /// Set when an existing aliases file could not be read or parsed.
     /// Saving is refused in this state so user data is never silently overwritten.
+    #[serde(default)]
+    pub settings: Settings,
     #[serde(skip)]
     pub load_error: Option<String>,
 }

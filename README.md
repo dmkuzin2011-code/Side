@@ -68,3 +68,30 @@ side alias list
 # Remove an alias when you no longer need it
 side alias remove b
 ```
+
+## .side language
+`.side` files are executed by the built-in interpreter: commands are still plain shell-like lines, and the language adds variables, expressions, `if` and `while`.
+
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`).
+- Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`.
+- Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings), comparisons `== != < <= > >=` (numbers compare numerically, strings lexicographically), logic `&& || !`, parentheses.
+- Conditions are written in square brackets, blocks in curly braces; `else if` and `else` are optional.
+
+```side
+set total = 0
+while [ $total < 3 ] {
+    print "step" $total
+    set total = $total + 1
+}
+
+set ratio = 2.5
+if [ $ratio > 2 && $ratio < 3 ] {
+    print "ratio is $ratio"
+} else if [ $ratio == 2 ] {
+    print "exactly two"
+} else {
+    print "something else"
+}
+```
+
+`print` is a built-in command that prints its arguments separated by a space. Any other command name is started as a process; a non-zero exit code stops the script with an error pointing at the line.

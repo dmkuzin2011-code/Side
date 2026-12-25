@@ -1000,4 +1000,215 @@ echo $text;
         assert!(err.contains("unsupported encoding"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn match_destructures_result_and_option() {
+        let calls = run_program(
+            "fn check [n] {
+  if [ $n > 0 ] { return Ok($n * 10); }
+  return Err(\"negative\");
+}
+set a = check(4);
+match [ $a ] {
+  case Ok(v) { echo ok $v; }
+  case Err(e) { echo err $e; }
+}
+set b = check(-1);
+match [ $b ] {
+  case Ok(v) { echo ok $v; }
+  case Err(e) { echo err $e; }
+}
+set o = Some(7);
+match [ $o ] {
+  case Some(v) { echo some $v; }
+  case None { echo none; }
+}
+set n = None;
+match [ $n ] {
+  case Some(v) { echo some $v; }
+  case None { echo none; }
+}
+match [ 3 ] {
+  case 1 { echo one; }
+  case 3 { echo three; }
+  else { echo other; }
+}
+match [ 99 ] {
+  case 1 { echo one; }
+  else { echo fallback; }
+}
+",
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            vec![
+                "echo ok 40",
+                "echo err negative",
+                "echo some 7",
+                "echo none",
+                "echo three",
+                "echo fallback"
+            ]
+        );
+    }
+
+    #[test]
+    fn regex_builtins() {
+        let calls = run_program(
+            "set a = regex_match(\"^side-[0-9]+$\", \"side-42\");
+echo $a;
+set b = regex_match(\"^side-[0-9]+$\", \"xside-42\");
+echo $b;
+set c = regex_find(\"[0-9]+\", \"v12.34\");
+set cv = c.unwrap();
+echo $cv;
+set all = regex_find_all(\"[0-9]+\", \"v12.34\");
+echo $all;
+set r = regex_replace(\"[0-9]+\", \"a1b22c\", \"#\");
+echo $r;
+",
+        )
+        .unwrap();
+        assert_eq!(
+            calls,
+            vec!["echo true", "echo false", "echo 12", "echo [12, 34]", "echo a#b#c"]
+        );
+
+        let err = run_program("set x = regex_match(\"[a\", \"b\");\n").unwrap_err();
+        assert!(err.contains("invalid regex"), "{err}");
+    }
+
+    #[test]
+    fn env_and_args_builtins() {
+        let calls = run_program(
+            "set missing = env(\"SIDE_DEFINITELY_UNSET_VAR_42\");
+if [ missing.is_none() ] { echo no-env; }
+set fallback = env_or(\"SIDE_DEFINITELY_UNSET_VAR_42\", \"default\");
+echo $fallback;
+set path = env(\"PATH\");
+if [ path.is_some() ] { echo has-path; }
+",
+        )
+        .unwrap();
+        assert_eq!(calls, vec!["echo no-env", "echo default", "echo has-path"]);
+
+        let program =
+            parse("set n = len($args);\necho $n;\nfor [ set a in $args ] { echo $a; }\n").unwrap();
+        let mut runner = MockRunner::default();
+        execute_with_args(&program, &mut runner, &["one".into(), "two".into()]).unwrap();
+        assert_eq!(runner.calls, vec!["echo 2", "echo one", "echo two"]);
+    }
+
+    #[test]
+    fn spawn_starts_a_process_and_waits_for_exit_code() {
+        let script = if cfg!(windows) {
+            "set p = spawn(\"cmd\", Vec[\"/C\", \"exit 5\"]);
+set code = p.wait();
+echo $code;
+"
+        } else {
+            "set p = spawn(\"sh\", Vec[\"-c\", \"exit 5\"]);
+set code = p.wait();
+echo $code;
+"
+        };
+        let calls = run_program(script).unwrap();
+        assert_eq!(calls, vec!["echo 5"]);
+    }
+
+    #[test]
+    fn spawned_process_can_be_killed() {
+        let script = if cfg!(windows) {
+            "set p = spawn(\"cmd\", Vec[\"/C\", \"ping -n 30 127.0.0.1 > nul\"]);
+set pid = p.pid();
+set before = p.try_wait();
+p.kill();
+set after = p.wait();
+if [ $pid > 0 && before.is_none() && $after != 0 ] { echo killed; }
+"
+        } else {
+            "set p = spawn(\"sleep\", Vec[\"30\"]);
+set pid = p.pid();
+set before = p.try_wait();
+p.kill();
+set after = p.wait();
+if [ $pid > 0 && before.is_none() && $after != 0 ] { echo killed; }
+"
+        };
+        let calls = run_program(script).unwrap();
+        assert_eq!(calls, vec!["echo killed"]);
+    }
+
+    fn spawn_test_server() -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let (status, body) = match path.as_str() {
+                        "/hello" => ("200 OK", "hello side"),
+                        "/slow" => {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            ("200 OK", "slow done")
+                        }
+                        _ => ("404 Not Found", "missing"),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                });
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn async_fetch_returns_results() {
+        let addr = spawn_test_server();
+        let script = format!(
+            "set r = async::fetch(\"http://{addr}/hello\");
+if [ r.is_ok() ] {{ set body = r.unwrap(); echo $body; }} else {{ echo unexpected-error; }}
+set bad = async::fetch(\"http://{addr}/missing\");
+if [ bad.is_err() ] {{ echo status-error; }}
+set nope = async::fetch(\"https://example.com\");
+if [ nope.is_err() ] {{ echo scheme-error; }}
+"
+        );
+        let calls = run_program(&script).unwrap();
+        assert_eq!(
+            calls,
+            vec!["echo hello side", "echo status-error", "echo scheme-error"]
+        );
+    }
+
+    #[test]
+    fn async_fetch_all_runs_requests_concurrently() {
+        let addr = spawn_test_server();
+        let script = format!(
+            "set urls = Vec[\"http://{addr}/slow\", \"http://{addr}/hello\", \"http://{addr}/slow\"];
+set results = async::fetch_all($urls);
+set parts = Vec[];
+for [ set r in $results ] {{
+  if [ r.is_ok() ] {{ set body = r.unwrap(); parts.append(body); }} else {{ parts.append(\"err\"); }}
+}}
+echo $parts;
+"
+        );
+        let started = std::time::Instant::now();
+        let calls = run_program(&script).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(calls, vec!["echo [slow done, hello side, slow done]"]);
+        assert!(
+            elapsed < std::time::Duration::from_millis(550),
+            "requests look sequential: {elapsed:?}"
+        );
+    }
 }

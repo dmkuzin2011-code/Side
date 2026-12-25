@@ -4,7 +4,17 @@ use std::path::{Path, PathBuf};
 
 use super::parser::ParseError;
 
-const STD_MODULES: &[&str] = &["vector", "string", "io", "exception", "math"];
+const STD_MODULES: &[&str] = &[
+    "vector",
+    "string",
+    "io",
+    "exception",
+    "math",
+    "async",
+    "process",
+    "regex",
+    "env",
+];
 
 /// Expands `#include` directives: `std::...` modules are built in and validated,
 /// `super::<name>` modules are loaded from the `.venv` folder next to the script.

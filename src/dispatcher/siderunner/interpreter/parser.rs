@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::ast::{BinaryOp, Expr, LValue, Param, Stmt, UnaryOp};
+use super::ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
 use super::lexer::{Part, Token, TokenKind, Word, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +64,11 @@ fn is_ident(text: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// `async::fetch`-style names: identifiers separated by `::`
+fn is_namespaced(text: &str) -> bool {
+    text.contains("::") && text.split("::").all(is_ident)
 }
 
 fn word_to_arg(word: &Word) -> Expr {
@@ -341,6 +346,7 @@ impl Parser {
             Some("while") => Some("while"),
             Some("for") => Some("for"),
             Some("switch") => Some("switch"),
+            Some("match") => Some("match"),
             Some("set") => Some("set"),
             Some("fn") => Some("fn"),
             Some("return") => Some("return"),
@@ -368,6 +374,10 @@ impl Parser {
             Some("switch") => {
                 self.advance();
                 self.parse_switch(line)
+            }
+            Some("match") => {
+                self.advance();
+                self.parse_match(line)
             }
             Some("set") => {
                 self.advance();
@@ -421,7 +431,7 @@ impl Parser {
         match self.peek_at(1).map(|t| &t.kind) {
             Some(TokenKind::LParen) => {
                 if let Some(text) = word.plain() {
-                    if is_ident(text) {
+                    if is_ident(text) || is_namespaced(text) {
                         return true;
                     }
                     if let Some((object, method)) = text.rsplit_once('.') {
@@ -660,6 +670,77 @@ impl Parser {
             cases,
             else_body,
         })
+    }
+
+    fn parse_match(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
+        let subject = self.parse_expr()?;
+        self.expect("`]` to close the match value", |kind| {
+            matches!(kind, TokenKind::RBracket)
+        })?;
+        self.expect("`{` to open the block", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+
+        let mut arms = Vec::new();
+        let mut else_body = None;
+
+        loop {
+            self.skip_separators();
+            match self.peek_keyword() {
+                Some("case") => {
+                    let case_line = self.here();
+                    self.advance();
+                    let pattern = self.parse_pattern()?;
+                    self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+                    let body = self.parse_block()?;
+                    self.expect_close_brace("case", case_line)?;
+                    arms.push((case_line, pattern, body));
+                }
+                Some("else") => {
+                    let else_line = self.here();
+                    self.advance();
+                    self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+                    else_body = Some(self.parse_block()?);
+                    self.expect_close_brace("else", else_line)?;
+                }
+                _ => {
+                    self.expect_close_brace("match", line)?;
+                    break;
+                }
+            }
+        }
+
+        Ok(Stmt::Match {
+            line,
+            subject,
+            arms,
+            else_body,
+        })
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        if let Some(keyword) = self.peek_keyword().map(str::to_string) {
+            if keyword == "None" {
+                self.advance();
+                return Ok(Pattern::None);
+            }
+            if matches!(keyword.as_str(), "Ok" | "Err" | "Some")
+                && matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::LParen))
+            {
+                self.advance();
+                self.advance();
+                let name = self.expect_ident_word("binding name in the pattern")?;
+                self.expect("`)`", |kind| matches!(kind, TokenKind::RParen))?;
+                return Ok(match keyword.as_str() {
+                    "Ok" => Pattern::Ok(name),
+                    "Err" => Pattern::Err(name),
+                    _ => Pattern::Some(name),
+                });
+            }
+        }
+        let expr = self.parse_expr()?;
+        Ok(Pattern::Literal(expr))
     }
 
     fn parse_fn(&mut self, line: usize) -> Result<Stmt, ParseError> {
@@ -1064,7 +1145,7 @@ impl Parser {
                         });
                     }
                 }
-                if is_ident(text) {
+                if is_ident(text) || is_namespaced(text) {
                     return Ok(Expr::Call {
                         line,
                         name: text.to_string(),

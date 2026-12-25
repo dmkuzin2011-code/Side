@@ -81,6 +81,15 @@ pub enum Expr {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Ok(String),
+    Err(String),
+    Some(String),
+    None,
+    Literal(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
     pub default: Option<Expr>,
@@ -130,6 +139,13 @@ pub enum Stmt {
         subject: Expr,
         /// `(line, values, body)` for each `case a, b { ... }`
         cases: Vec<(usize, Vec<Expr>, Vec<Stmt>)>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    Match {
+        line: usize,
+        subject: Expr,
+        /// `(line, pattern, body)` for each `case <pattern> { ... }`
+        arms: Vec<(usize, Pattern, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,
     },
     Function {

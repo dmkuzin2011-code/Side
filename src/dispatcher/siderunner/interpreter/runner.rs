@@ -4,7 +4,7 @@ use std::process::Command;
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
-use super::eval::{CommandRunner, execute};
+use super::eval::{CommandRunner, execute_with_args};
 use super::modules::expand_includes;
 use super::parser::parse;
 
@@ -102,6 +102,6 @@ pub fn run_script(
         write_on,
         extra_args,
     };
-    execute(&program, &mut runner)?;
+    execute_with_args(&program, &mut runner, extra_args)?;
     Ok(())
 }

@@ -143,6 +143,53 @@ if [ r.is_ok() ] { print r.unwrap(); }       # 5
 
 Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
 
+**Match**
+
+`match` destructures `Result`/`Option` or compares with literal patterns:
+
+```side
+match [ safe_div(10, 2) ] {
+    case Ok(value) { print "result:" value; }
+    case Err(error) { print "error:" error; }
+    else { print "unexpected"; }
+}
+
+match [ Some(7) ] {
+    case Some(value) { print value; }
+    case None { print "nothing"; }
+}
+```
+
+**Arguments, environment, processes**
+
+- `$args` — the extra arguments passed after `--` (`side run script.side -- one two`).
+- `env(name)` returns an `Option` (`Some(value)` or `None`); `env_or(name, default)` returns the value or the default.
+- `spawn(command, vec_of_args)` starts a process without a shell and returns a `process` handle with `wait()`, `try_wait()` (`Option` with the exit code), `kill()` and `pid()`.
+
+```side
+set p = spawn("sh", Vec["-c", "sleep 5"]);
+set pid = p.pid();
+p.kill();
+set code = p.wait();
+```
+
+**Regex**
+
+`regex_match(pattern, text)` → bool, `regex_find(pattern, text)` → `Option`, `regex_find_all(pattern, text)` → vec, `regex_replace(pattern, text, replacement)` → string (supports `$1` group references).
+
+**Async**
+
+`#include std::async` — HTTP helpers running on a shared tokio runtime (plain `http://` only):
+
+```side
+set r = async::fetch("http://127.0.0.1:8080/health");
+if [ r.is_ok() ] { print r.unwrap(); }
+
+set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b"]);
+```
+
+`async::fetch` runs one request and returns `Result` with the response body; `async::fetch_all` spawns every request as an independent `'static` tokio task, so they run concurrently, and returns a vec of `Result`s in the input order.
+
 **Modules**
 
 ```side

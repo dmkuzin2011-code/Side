@@ -5,9 +5,13 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
 
-use super::ast::{BinaryOp, Expr, LValue, Param, Stmt, UnaryOp};
+use regex::Regex;
+
+use super::ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
+use super::async_std;
 use super::lexer::Part;
 use super::value::{FileHandle, FileMode, StdResult, Value};
 
@@ -53,7 +57,17 @@ struct Function {
     body: Vec<Stmt>,
 }
 
+#[allow(dead_code)]
 pub fn execute(program: &[Stmt], runner: &mut dyn CommandRunner) -> Result<(), RuntimeError> {
+    execute_with_args(program, runner, &[])
+}
+
+/// Executes a program with script arguments exposed as `$args`
+pub fn execute_with_args(
+    program: &[Stmt],
+    runner: &mut dyn CommandRunner,
+    args: &[String],
+) -> Result<(), RuntimeError> {
     let mut functions = HashMap::new();
     for stmt in program {
         if let Stmt::Function {
@@ -75,6 +89,7 @@ pub fn execute(program: &[Stmt], runner: &mut dyn CommandRunner) -> Result<(), R
         variables: HashMap::new(),
         functions,
         last_status: Cell::new(0),
+        args: args.to_vec(),
     };
     match interpreter.exec_block(program)? {
         Flow::Next | Flow::Exit => Ok(()),
@@ -98,6 +113,7 @@ struct Interpreter<'a> {
     variables: HashMap<String, Value>,
     functions: HashMap<String, Function>,
     last_status: Cell<i64>,
+    args: Vec<String>,
 }
 
 impl Interpreter<'_> {
@@ -199,6 +215,62 @@ impl Interpreter<'_> {
                 }
                 Ok(Flow::Next)
             }
+            Stmt::Match {
+                line,
+                subject,
+                arms,
+                else_body,
+            } => {
+                let value = self.eval(subject, *line)?;
+                for (case_line, pattern, body) in arms {
+                    let matches = match pattern {
+                        Pattern::Ok(name) => match &value {
+                            Value::Result(result) => match &**result {
+                                StdResult::Ok(inner) => {
+                                    self.variables.insert(name.clone(), inner.clone());
+                                    true
+                                }
+                                StdResult::Err(_) => false,
+                            },
+                            _ => false,
+                        },
+                        Pattern::Err(name) => match &value {
+                            Value::Result(result) => match &**result {
+                                StdResult::Err(inner) => {
+                                    self.variables.insert(name.clone(), inner.clone());
+                                    true
+                                }
+                                StdResult::Ok(_) => false,
+                            },
+                            _ => false,
+                        },
+                        Pattern::Some(name) => match &value {
+                            Value::Option(option) => match &**option {
+                                Some(inner) => {
+                                    self.variables.insert(name.clone(), inner.clone());
+                                    true
+                                }
+                                None => false,
+                            },
+                            _ => false,
+                        },
+                        Pattern::None => {
+                            matches!(&value, Value::Option(option) if option.is_none())
+                        }
+                        Pattern::Literal(expr) => {
+                            let expected = self.eval(expr, *case_line)?;
+                            values_equal(&value, &expected)
+                        }
+                    };
+                    if matches {
+                        return self.exec_block(body);
+                    }
+                }
+                if let Some(body) = else_body {
+                    return self.exec_block(body);
+                }
+                Ok(Flow::Next)
+            }
             Stmt::Function { .. } => Ok(Flow::Next),
             Stmt::Return { line, value } => {
                 let value = match value {
@@ -281,6 +353,15 @@ impl Interpreter<'_> {
         match name {
             "status" => return Ok(Value::Int(self.last_status.get())),
             "None" => return Ok(Value::Option(Rc::new(None))),
+            "args" => {
+                let items = self
+                    .args
+                    .iter()
+                    .cloned()
+                    .map(Value::Str)
+                    .collect::<Vec<_>>();
+                return Ok(Value::List(Rc::new(RefCell::new(items))));
+            }
             _ => {}
         }
         Err(RuntimeError {
@@ -640,6 +721,157 @@ impl Interpreter<'_> {
                     closed: false,
                     started: false,
                 }))))
+            }
+            "env" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let Value::Str(key) = &args[0] else {
+                    return Err(RuntimeError {
+                        line,
+                        message: format!("env expects a variable name, got {}", args[0].type_name()),
+                    });
+                };
+                Ok(Value::Option(Rc::new(std::env::var(key).ok().map(Value::Str))))
+            }
+            "env_or" => {
+                check_arity(name, &args, 2, 2, line)?;
+                let (Value::Str(key), Value::Str(default)) = (&args[0], &args[1]) else {
+                    return Err(RuntimeError {
+                        line,
+                        message: "env_or expects two strings".into(),
+                    });
+                };
+                Ok(Value::Str(
+                    std::env::var(key).unwrap_or_else(|_| default.clone()),
+                ))
+            }
+            "spawn" => {
+                check_arity(name, &args, 1, 2, line)?;
+                let Value::Str(program) = &args[0] else {
+                    return Err(RuntimeError {
+                        line,
+                        message: format!("spawn expects a command name, got {}", args[0].type_name()),
+                    });
+                };
+                let mut command = Command::new(program);
+                match args.get(1) {
+                    None => {}
+                    Some(Value::List(items)) | Some(Value::Array(items)) => {
+                        for item in items.borrow().iter() {
+                            let Value::Str(arg) = item else {
+                                return Err(RuntimeError {
+                                    line,
+                                    message: format!(
+                                        "spawn arguments must be strings, got {}",
+                                        item.type_name()
+                                    ),
+                                });
+                            };
+                            command.arg(arg);
+                        }
+                    }
+                    Some(other) => {
+                        return Err(RuntimeError {
+                            line,
+                            message: format!(
+                                "spawn expects a vec of argument strings, got {}",
+                                other.type_name()
+                            ),
+                        });
+                    }
+                }
+                let child = command.spawn().map_err(|e| RuntimeError {
+                    line,
+                    message: format!("failed to spawn `{program}`: {e}"),
+                })?;
+                Ok(Value::Process(Rc::new(RefCell::new(child))))
+            }
+            "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" => {
+                let expected = if name == "regex_replace" { 3 } else { 2 };
+                check_arity(name, &args, expected, expected, line)?;
+                let (Some(Value::Str(pattern)), Some(Value::Str(text))) = (args.first(), args.get(1))
+                else {
+                    return Err(RuntimeError {
+                        line,
+                        message: format!("{name} expects string arguments"),
+                    });
+                };
+                let regex = Regex::new(pattern).map_err(|e| RuntimeError {
+                    line,
+                    message: format!("invalid regex `{pattern}`: {e}"),
+                })?;
+                match name {
+                    "regex_match" => Ok(Value::Bool(regex.is_match(text))),
+                    "regex_find" => Ok(Value::Option(Rc::new(
+                        regex
+                            .find(text)
+                            .map(|matched| Value::Str(matched.as_str().to_string())),
+                    ))),
+                    "regex_find_all" => {
+                        let found: Vec<Value> = regex
+                            .find_iter(text)
+                            .map(|matched| Value::Str(matched.as_str().to_string()))
+                            .collect();
+                        Ok(Value::List(Rc::new(RefCell::new(found))))
+                    }
+                    _ => {
+                        let Some(Value::Str(replacement)) = args.get(2) else {
+                            return Err(RuntimeError {
+                                line,
+                                message: "regex_replace expects a replacement string".into(),
+                            });
+                        };
+                        Ok(Value::Str(
+                            regex
+                                .replace_all(text, replacement.as_str())
+                                .into_owned(),
+                        ))
+                    }
+                }
+            }
+            "async::fetch" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let Value::Str(url) = &args[0] else {
+                    return Err(RuntimeError {
+                        line,
+                        message: format!("async::fetch expects a URL string, got {}", args[0].type_name()),
+                    });
+                };
+                Ok(result_value(async_std::fetch(url)))
+            }
+            "async::fetch_all" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let urls = match &args[0] {
+                    Value::List(items) | Value::Array(items) => {
+                        let mut urls = Vec::new();
+                        for item in items.borrow().iter() {
+                            let Value::Str(url) = item else {
+                                return Err(RuntimeError {
+                                    line,
+                                    message: format!(
+                                        "async::fetch_all expects URL strings, got {}",
+                                        item.type_name()
+                                    ),
+                                });
+                            };
+                            urls.push(url.clone());
+                        }
+                        urls
+                    }
+                    other => {
+                        return Err(RuntimeError {
+                            line,
+                            message: format!(
+                                "async::fetch_all expects a vec of URLs, got {}",
+                                other.type_name()
+                            ),
+                        });
+                    }
+                };
+                let results: Vec<Value> = async_std::fetch_all(urls)
+                    .into_iter()
+                    .map(result_value)
+                    .collect();
+                Ok(Value::List(Rc::new(RefCell::new(results))))
             }
             _ => Err(RuntimeError {
                 line,
@@ -1078,8 +1310,48 @@ impl Interpreter<'_> {
                 }
                 _ => Err(no_method(method, "file", line)),
             },
+            Value::Process(child) => match method {
+                "wait" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let status = child.borrow_mut().wait().map_err(|e| RuntimeError {
+                        line,
+                        message: format!("wait failed: {e}"),
+                    })?;
+                    Ok(Value::Int(status.code().unwrap_or(-1) as i64))
+                }
+                "try_wait" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let status = child.borrow_mut().try_wait().map_err(|e| RuntimeError {
+                        line,
+                        message: format!("try_wait failed: {e}"),
+                    })?;
+                    Ok(Value::Option(Rc::new(
+                        status.map(|status| Value::Int(status.code().unwrap_or(-1) as i64)),
+                    )))
+                }
+                "kill" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    child.borrow_mut().kill().map_err(|e| RuntimeError {
+                        line,
+                        message: format!("kill failed: {e}"),
+                    })?;
+                    Ok(Value::Null)
+                }
+                "pid" | "id" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Int(child.borrow().id() as i64))
+                }
+                _ => Err(no_method(method, "process", line)),
+            },
             other => Err(no_method(method, other.type_name(), line)),
         }
+    }
+}
+
+fn result_value(result: Result<String, String>) -> Value {
+    match result {
+        Ok(body) => Value::Result(Rc::new(StdResult::Ok(Value::Str(body)))),
+        Err(error) => Value::Result(Rc::new(StdResult::Err(Value::Str(error)))),
     }
 }
 

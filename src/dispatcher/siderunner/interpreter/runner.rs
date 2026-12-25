@@ -1,9 +1,11 @@
+use std::path::Path;
 use std::process::Command;
 
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
 use super::eval::{CommandRunner, execute};
+use super::modules::expand_includes;
 use super::parser::parse;
 
 struct ProcessRunner<'a> {
@@ -12,8 +14,8 @@ struct ProcessRunner<'a> {
     extra_args: &'a [String],
 }
 
-impl CommandRunner for ProcessRunner<'_> {
-    fn run(&mut self, line: usize, name: &str, args: &[String]) -> Result<(), String> {
+impl ProcessRunner<'_> {
+    fn command_line(&self, name: &str, args: &[String]) -> (String, Vec<String>) {
         let mut args: Vec<String> = args.to_vec();
         args.extend(self.extra_args.iter().cloned());
         let cmdline = if args.is_empty() {
@@ -21,6 +23,23 @@ impl CommandRunner for ProcessRunner<'_> {
         } else {
             format!("{name} {}", args.join(" "))
         };
+        (cmdline, args)
+    }
+
+    fn trace(&self, line: usize, markup: &str, cmdline: &str) {
+        if self.write_on {
+            CONSOLE.print(&format!(
+                "[blue]\\[{}][/] [green]{markup}[/]{}",
+                line,
+                escape(cmdline)
+            ));
+        }
+    }
+}
+
+impl CommandRunner for ProcessRunner<'_> {
+    fn run(&mut self, line: usize, name: &str, args: &[String]) -> Result<i32, String> {
+        let (cmdline, args) = self.command_line(name, args);
 
         if self.dry_run {
             CONSOLE.print(&format!(
@@ -28,40 +47,56 @@ impl CommandRunner for ProcessRunner<'_> {
                 line,
                 escape(&cmdline)
             ));
-            return Ok(());
+            return Ok(0);
         }
 
-        if self.write_on {
-            CONSOLE.print(&format!(
-                "[blue]\\[{}][/] [green]$ [/]{}",
-                line,
-                escape(&cmdline)
-            ));
-        }
+        self.trace(line, "$ ", &cmdline);
 
         let status = Command::new(name)
             .args(&args)
             .status()
             .map_err(|e| format!("failed to start `{name}`: {e}"))?;
+        Ok(status.code().unwrap_or(-1))
+    }
 
-        if !status.success() {
-            return Err(format!(
-                "command `{cmdline}` exited with code {:?}",
-                status.code()
+    fn capture(
+        &mut self,
+        line: usize,
+        name: &str,
+        args: &[String],
+    ) -> Result<(i32, String), String> {
+        let (cmdline, args) = self.command_line(name, args);
+
+        if self.dry_run {
+            CONSOLE.print(&format!(
+                "[yellow]\\[DRY-RUN][/] [{}] $({})",
+                line,
+                escape(&cmdline)
             ));
+            return Ok((0, String::new()));
         }
-        Ok(())
+
+        self.trace(line, "$(", &format!("{cmdline})"));
+
+        let output = Command::new(name)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("failed to start `{name}`: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        Ok((output.status.code().unwrap_or(-1), stdout))
     }
 }
 
 /// Parse and execute `.side` script source
 pub fn run_script(
     source: &str,
+    base_dir: Option<&Path>,
     dry_run: bool,
     write_on: bool,
     extra_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let program = parse(source)?;
+    let expanded = expand_includes(source, base_dir)?;
+    let program = parse(&expanded)?;
     let mut runner = ProcessRunner {
         dry_run,
         write_on,

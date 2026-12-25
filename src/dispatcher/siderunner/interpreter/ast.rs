@@ -32,6 +32,43 @@ pub enum Expr {
     Var(String),
     /// String with `$var` interpolation, e.g. `"hello $name"`
     Template(Vec<Part>),
+    /// Output of `$(command args...)`, trimmed
+    Capture {
+        line: usize,
+        name: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    ArrayLit(Vec<Expr>),
+    /// `[value; count]` — fixed-size array filled with `value`
+    ArrayRepeat {
+        line: usize,
+        value: Box<Expr>,
+        count: Box<Expr>,
+    },
+    /// `Vec[1, 2, 3]` — dynamic list
+    ListLit(Vec<Expr>),
+    DictLit(Vec<(Expr, Expr)>),
+    Range {
+        line: usize,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Index {
+        line: usize,
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        line: usize,
+        name: String,
+        args: Vec<Expr>,
+    },
+    MethodCall {
+        line: usize,
+        object: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
@@ -44,6 +81,18 @@ pub enum Expr {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LValue {
+    Var(String),
+    Index { name: String, index: Expr },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Command {
         line: usize,
@@ -52,12 +101,16 @@ pub enum Stmt {
     },
     Set {
         line: usize,
-        name: String,
+        target: LValue,
         value: Expr,
+    },
+    ExprStmt {
+        line: usize,
+        expr: Expr,
     },
     If {
         line: usize,
-        /// `(condition, body)` pairs; more than one for `else if`
+        /// `(condition, body)` pairs; more than one for `else if` / `elif`
         branches: Vec<(Expr, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,
     },
@@ -65,5 +118,37 @@ pub enum Stmt {
         line: usize,
         condition: Expr,
         body: Vec<Stmt>,
+    },
+    For {
+        line: usize,
+        var: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    Switch {
+        line: usize,
+        subject: Expr,
+        /// `(line, values, body)` for each `case a, b { ... }`
+        cases: Vec<(usize, Vec<Expr>, Vec<Stmt>)>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    Function {
+        line: usize,
+        name: String,
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+    },
+    Return {
+        line: usize,
+        value: Option<Expr>,
+    },
+    Break {
+        line: usize,
+    },
+    Continue {
+        line: usize,
+    },
+    Exit {
+        line: usize,
     },
 }

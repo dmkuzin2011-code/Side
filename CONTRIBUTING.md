@@ -1,0 +1,92 @@
+# Contributing to Side
+
+Thanks for taking the time to improve Side! This guide explains how the project is laid out, how to build and test it, and how to add features to the `.side` language.
+
+## Requirements
+
+- Rust toolchain (stable, edition 2024; the CI uses `dtolnay/rust-toolchain@stable`)
+- Git
+- Docker (optional, for testing the container image)
+- `bash` and/or PowerShell for the packaging scripts
+
+## Getting started
+
+```bash
+git clone <your fork>
+cd side
+cargo test
+cargo build
+```
+
+Useful day-to-day commands:
+
+```bash
+cargo test                 # unit tests (interpreter, config, proxy)
+cargo test interpreter     # only interpreter tests
+cargo build                # debug binaries: side and pack
+cargo build --release      # release binaries (LTO, stripped)
+cargo clippy               # lints
+```
+
+Run a script locally:
+
+```bash
+cargo run -- run examples/process-limit.side
+```
+
+## Adding a language feature
+
+Language changes usually touch the same set of files in order:
+
+1. **Lexer** (`interpreter/lexer.rs`) — add tokens or literal forms if needed.
+2. **AST** (`interpreter/ast.rs`) — add `Expr` / `Stmt` variants.
+3. **Parser** (`interpreter/parser.rs`) — parse the new syntax and produce a `ParseError` with a line number on bad input.
+4. **Evaluator** (`interpreter/eval.rs`) — implement runtime behaviour (`Value`, methods, builtins).
+5. **Tests** (`siderunner/test.rs`) — add focused tests with `MockRunner` (no real processes needed) covering happy paths and error cases.
+6. **Docs** (`README.md`) — describe the syntax in the `.side language` section.
+
+Guidelines:
+
+- Keep syntax consistent with the existing language: conditions in `[ ]`, blocks in `{ }`, `;` or newlines as statement separators.
+- Errors must point at a line: `ParseError` and `RuntimeError` both carry `line`.
+- Prefer pure functions in the evaluator helpers (`apply_binary`, `index_get`, …) and return `RuntimeError` instead of panicking.
+- Do not break existing scripts: new syntax should be additive.
+
+## Tests and checks
+
+- Every pull request must keep `cargo test` green.
+- Add or update tests for behaviour you change. Do not weaken existing tests to make a change pass.
+- Run `cargo build --release` before opening a PR so `pack` packaging is verified.
+
+## Packaging
+
+`pack` bundles the release binaries (and `scripts/` if present) into a zip archive:
+
+```bash
+cargo build --release
+target/release/pack target/release side.zip                     # binaries only
+target/release/pack target/release scripts side.zip             # binaries + scripts/
+```
+
+Convenience scripts run the release tests, build and package in one go:
+
+```bash
+./script.sh              # Linux / macOS / Git Bash
+./script.ps1             # Windows PowerShell
+```
+
+Both create `dist/side-<platform>.zip`.
+
+## Docker
+
+```bash
+docker build -t side .
+docker run --rm -v "$(pwd):/workspace" -w /workspace side run some.side
+```
+
+## Commits and pull requests
+
+- Keep commits focused and write imperative subjects, e.g. `Add switch/case operator`.
+- Describe what changed and why in the PR body; mention the syntax additions.
+- Make sure the README reflects any user-visible change.
+- Be respectful in reviews and discussions — see the project license (`LICENSE.txt`, MPL 2.0).

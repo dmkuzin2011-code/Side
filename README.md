@@ -70,28 +70,110 @@ side alias remove b
 ```
 
 ## .side language
-`.side` files are executed by the built-in interpreter: commands are still plain shell-like lines, and the language adds variables, expressions, `if` and `while`.
+`.side` files are executed by the built-in interpreter: commands are still plain shell-like lines, and the language adds variables, typed values, collections, functions, modules and control flow. Statements are separated by `;` or by a line break; blocks are written in `{ }`, conditions in `[ ]`.
 
-- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`).
-- Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`.
-- Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings), comparisons `== != < <= > >=` (numbers compare numerically, strings lexicographically), logic `&& || !`, parentheses.
-- Conditions are written in square brackets, blocks in curly braces; `else if` and `else` are optional.
+**Types and operators**
+
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`.
+- Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
+- Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
+- Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
+
+**Control flow**
 
 ```side
-set total = 0
+set total = 0;
 while [ $total < 3 ] {
-    print "step" $total
-    set total = $total + 1
+    print "step" $total;
+    set total = $total + 1;
 }
 
-set ratio = 2.5
-if [ $ratio > 2 && $ratio < 3 ] {
-    print "ratio is $ratio"
-} else if [ $ratio == 2 ] {
-    print "exactly two"
+if [ $total == 3 ] {
+    print "three";
+} elif [ $total == 2 ] {
+    print "two";
 } else {
-    print "something else"
+    print "other";
+}
+
+for [ set i in 5 ] { print $i; }              # 0 1 2 3 4
+for [ set i in 2 .. 5 ] { print $i; }         # 2 3 4
+for [ set item in $vec ] { print $item; }     # elements of an array/vec/dict (keys)/string (chars)
+```
+
+`else if` is a synonym for `elif`. `break` leaves the nearest loop, `continue` jumps to its next iteration, `exit` stops the script.
+
+`switch` compares a value with `case` labels (several labels may share one branch; there is no fallthrough) and falls back to `else`:
+
+```side
+switch [ $status ] {
+    case 0 { print "ok"; }
+    case 1, 2 { print "warning"; }
+    else { print "failure"; }
 }
 ```
 
-`print` is a built-in command that prints its arguments separated by a space. Any other command name is started as a process; a non-zero exit code stops the script with an error pointing at the line.
+**Collections**
+
+```side
+set fixed = [0; 500];             # fixed-size array of 500 zeros
+set literal = [0, 1, 2, 3];       # array literal
+set items = Vec[];                # dynamic vec
+items.append(1); items.append(2);
+items.insert(0, 0);               # also pop, remove, index, extend, clear, reverse, copy
+set d = ("a": 1, "b": 2);         # dict literal; `set d = ();` is an empty dict
+set d["c"] = 3;
+echo $fixed[0] $d["a"] $items[-1];
+```
+
+Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `index`, `clear`, `reverse`, `copy`; dicts — `keys`, `values`, `get`, `contains`, `pop`, `clear`; arrays — `copy`, `to_list`, `reverse`; strings — `upper`, `lower`, `strip`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `find`.
+
+**Functions**
+
+```side
+fn add [a:0; b:0;] { return $a + $b; }      # defaults; `fn add [a; b]` has no defaults
+fn safe_div [a; b] -> Result<> {
+    if [ $b == 0 ] { return Err("division by zero"); }
+    return Ok($a / $b);
+}
+
+set r = safe_div(10, 2);
+if [ r.is_ok() ] { print r.unwrap(); }       # 5
+```
+
+Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
+
+**Modules**
+
+```side
+#include std::vector
+#include std::io::{File, Path}
+#include std::exception::{Result, Option}
+#include super::math          # loads .venv/math.side next to the script
+```
+
+Standard modules (`vector`, `string`, `io`, `exception`, `math`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+
+**Files**
+
+```side
+set f = File("file.txt");            # read/write, created on first write; modes: "r", "w", "a", "rw"
+f.write("Hello World", "UTF-8");     # encoding is optional (UTF-8 only)
+f.close();
+
+set g = File("file.txt", "r");
+set text = g.read();
+```
+
+**Commands and status**
+
+`print` is a built-in command (and function) that prints its arguments separated by a space. Any other command name is started as a process; its exit code is available as `$status`, and a non-zero exit code does not stop the script. `$(command args...)` runs a command and captures its trimmed stdout — an integer result becomes an `int`, anything else a string:
+
+```side
+set running = $(pgrep -c -f "tail -f /workspace/work/keep.txt");
+if [ $running < 2 ] {
+    sh -c "nohup tail -f /workspace/work/keep.txt >/dev/null 2>&1 &";
+}
+```
+
+See [examples/process-limit.side](examples/process-limit.side) for a script that keeps at most two worker processes per folder.

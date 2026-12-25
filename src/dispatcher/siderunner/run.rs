@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use super::interpreter::run_script;
 use crate::config::CONFIG;
@@ -11,5 +12,8 @@ pub fn run_script_file(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let content = fs::read_to_string(path)?;
     let write_on = CONFIG.lock().unwrap().settings.write_on;
-    run_script(&content, dry_run, write_on, extra_args)
+    let base_dir = Path::new(path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    run_script(&content, base_dir, dry_run, write_on, extra_args)
 }

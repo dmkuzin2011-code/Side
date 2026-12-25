@@ -1,0 +1,21 @@
+set folder = "/workspace/work"
+set limit = 2
+set keep = "$folder/keep.txt"
+set pattern = "^tail -f $keep$"
+
+set alive = $(pgrep -c -f $pattern)
+print "workers for $folder before start: $alive"
+
+while [ $alive < $limit ] {
+    sh -c "nohup tail -f $keep >/dev/null 2>&1 &"
+    sleep 0.2
+    set alive = $(pgrep -c -f $pattern)
+    print "started a worker, now running: $alive"
+}
+
+if [ $alive > $limit ] {
+    print "limit exceeded: $alive > $limit workers, stopping"
+    exit
+}
+
+print "ok: $alive of $limit workers running for $folder"

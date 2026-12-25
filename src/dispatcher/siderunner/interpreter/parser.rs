@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::ast::{BinaryOp, Expr, Stmt, UnaryOp};
+use super::ast::{BinaryOp, Expr, LValue, Param, Stmt, UnaryOp};
 use super::lexer::{Part, Token, TokenKind, Word, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +142,27 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
+fn parse_expr_snippet(text: &str, line: usize) -> Result<Expr, ParseError> {
+    let tokens = lex(text).map_err(|mut error| {
+        error.line = line;
+        error
+    })?;
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        last_line: line,
+    };
+    let expr = parser.parse_expr()?;
+    parser.skip_separators();
+    if parser.peek().is_some() {
+        return Err(ParseError {
+            line,
+            message: "unexpected token in default value".into(),
+        });
+    }
+    Ok(expr)
+}
+
 pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
     let tokens = lex(source)?;
     let mut parser = Parser {
@@ -151,22 +172,30 @@ pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
     };
     let program = parser.parse_block()?;
     if let Some(token) = parser.peek() {
-        let found = match &token.kind {
-            TokenKind::Word(word) => format!("`{}`", word.raw_text()),
-            TokenKind::LParen => "`(`".into(),
-            TokenKind::RParen => "`)`".into(),
-            TokenKind::LBrace => "`{`".into(),
-            TokenKind::RBrace => "`}`".into(),
-            TokenKind::LBracket => "`[`".into(),
-            TokenKind::RBracket => "`]`".into(),
-            TokenKind::Newline => "newline".into(),
-        };
+        let line = token.line;
+        let found = describe_token(&token.kind);
         return Err(ParseError {
-            line: token.line,
+            line,
             message: format!("unexpected {found}"),
         });
     }
     Ok(program)
+}
+
+fn describe_token(kind: &TokenKind) -> String {
+    match kind {
+        TokenKind::Word(word) => format!("`{}`", word.raw_text()),
+        TokenKind::LParen => "`(`".into(),
+        TokenKind::RParen => "`)`".into(),
+        TokenKind::LBrace => "`{`".into(),
+        TokenKind::RBrace => "`}`".into(),
+        TokenKind::LBracket => "`[`".into(),
+        TokenKind::RBracket => "`]`".into(),
+        TokenKind::Comma => "`,`".into(),
+        TokenKind::Semi => "`;`".into(),
+        TokenKind::CmdSub => "`$(`".into(),
+        TokenKind::Newline => "newline".into(),
+    }
 }
 
 struct Parser {
@@ -175,9 +204,18 @@ struct Parser {
     last_line: usize,
 }
 
+enum BracketItems {
+    List(Vec<Expr>),
+    Repeat(Expr, Expr),
+}
+
 impl Parser {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<&Token> {
+        self.tokens.get(self.pos + offset)
     }
 
     fn advance(&mut self) -> Option<Token> {
@@ -199,20 +237,33 @@ impl Parser {
         }
     }
 
-    fn expect_line_end(&mut self) -> Result<(), ParseError> {
-        let next = self
-            .peek()
-            .map(|t| (t.line, matches!(t.kind, TokenKind::Newline)));
-        match next {
-            None => Ok(()),
-            Some((_, true)) => {
-                self.advance();
-                Ok(())
-            }
-            Some((line, false)) => Err(ParseError {
-                line,
-                message: "expected end of line".into(),
-            }),
+    fn skip_separators(&mut self) {
+        while matches!(
+            self.peek().map(|t| &t.kind),
+            Some(TokenKind::Newline | TokenKind::Semi)
+        ) {
+            self.advance();
+        }
+    }
+
+    fn at_statement_boundary(&self) -> bool {
+        match self.peek() {
+            None => true,
+            Some(token) => matches!(
+                token.kind,
+                TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace
+            ),
+        }
+    }
+
+    fn expect_statement_boundary(&mut self) -> Result<(), ParseError> {
+        if self.at_statement_boundary() {
+            Ok(())
+        } else {
+            Err(ParseError {
+                line: self.here(),
+                message: "expected `;` or end of line".into(),
+            })
         }
     }
 
@@ -239,15 +290,34 @@ impl Parser {
         }
     }
 
+    fn peek_keyword(&self) -> Option<&str> {
+        self.peek_plain().and_then(|w| w.plain())
+    }
+
     fn peek_op(&self) -> Option<Op> {
         word_op(self.peek_plain()?)
+    }
+
+    fn expect_ident_word(&mut self, what: &str) -> Result<String, ParseError> {
+        let line = self.here();
+        if let Some(text) = self.peek_plain().and_then(|w| w.plain()) {
+            if is_ident(text) {
+                let name = text.to_string();
+                self.advance();
+                return Ok(name);
+            }
+        }
+        Err(ParseError {
+            line,
+            message: format!("expected {what}"),
+        })
     }
 
     /// Parses statements until EOF or a closing `}` (left unconsumed)
     fn parse_block(&mut self) -> Result<Vec<Stmt>, ParseError> {
         let mut stmts = Vec::new();
         loop {
-            self.skip_newlines();
+            self.skip_separators();
             let Some(token) = self.peek() else { break };
             match &token.kind {
                 TokenKind::Word(_) => {}
@@ -259,9 +329,6 @@ impl Parser {
                     });
                 }
             }
-            if self.peek_plain().and_then(|w| w.plain()) == Some("else") {
-                break;
-            }
             stmts.push(self.parse_stmt()?);
         }
         Ok(stmts)
@@ -269,8 +336,23 @@ impl Parser {
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
         let line = self.here();
-        let keyword = self.peek_plain().and_then(|w| w.plain()).map(str::to_string);
-        match keyword.as_deref() {
+        let keyword = match self.peek_keyword() {
+            Some("if") => Some("if"),
+            Some("while") => Some("while"),
+            Some("for") => Some("for"),
+            Some("switch") => Some("switch"),
+            Some("set") => Some("set"),
+            Some("fn") => Some("fn"),
+            Some("return") => Some("return"),
+            Some("break") => Some("break"),
+            Some("continue") => Some("continue"),
+            Some("exit") => Some("exit"),
+            Some("else") => Some("else"),
+            Some("elif") => Some("elif"),
+            _ => None,
+        };
+
+        match keyword {
             Some("if") => {
                 self.advance();
                 self.parse_if(line)
@@ -279,11 +361,87 @@ impl Parser {
                 self.advance();
                 self.parse_while(line)
             }
+            Some("for") => {
+                self.advance();
+                self.parse_for(line)
+            }
+            Some("switch") => {
+                self.advance();
+                self.parse_switch(line)
+            }
             Some("set") => {
                 self.advance();
                 self.parse_set(line)
             }
-            _ => self.parse_command(line),
+            Some("fn") => {
+                self.advance();
+                self.parse_fn(line)
+            }
+            Some("return") => {
+                self.advance();
+                let value = if self.at_statement_boundary() {
+                    None
+                } else {
+                    Some(self.parse_expr()?)
+                };
+                self.expect_statement_boundary()?;
+                Ok(Stmt::Return { line, value })
+            }
+            Some("break") => {
+                self.advance();
+                self.expect_statement_boundary()?;
+                Ok(Stmt::Break { line })
+            }
+            Some("continue") => {
+                self.advance();
+                self.expect_statement_boundary()?;
+                Ok(Stmt::Continue { line })
+            }
+            Some("exit") => {
+                self.advance();
+                self.expect_statement_boundary()?;
+                Ok(Stmt::Exit { line })
+            }
+            Some(_) => Err(ParseError {
+                line,
+                message: format!("unexpected `{}`", self.peek_keyword().unwrap_or("")),
+            }),
+            None if self.looks_like_expression_stmt() => {
+                let expr = self.parse_expr()?;
+                Ok(Stmt::ExprStmt { line, expr })
+            }
+            None => self.parse_command(line),
+        }
+    }
+
+    fn looks_like_expression_stmt(&self) -> bool {
+        let Some(word) = self.peek_plain() else {
+            return false;
+        };
+        match self.peek_at(1).map(|t| &t.kind) {
+            Some(TokenKind::LParen) => {
+                if let Some(text) = word.plain() {
+                    if is_ident(text) {
+                        return true;
+                    }
+                    if let Some((object, method)) = text.rsplit_once('.') {
+                        return is_ident(object) && is_ident(method);
+                    }
+                }
+                if let Some(name) = word.var_name() {
+                    return is_ident(name);
+                }
+                if let [Part::Var(_), Part::Text(tail)] = word.parts.as_slice() {
+                    return tail
+                        .strip_prefix('.')
+                        .is_some_and(is_ident);
+                }
+                false
+            }
+            Some(TokenKind::LBracket) => {
+                word.plain().is_some_and(is_ident) || word.var_name().is_some()
+            }
+            _ => false,
         }
     }
 
@@ -296,15 +454,14 @@ impl Parser {
                     self.advance();
                     words.push(word);
                 }
-                TokenKind::Newline => {
-                    self.advance();
-                    break;
-                }
+                TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace => break,
                 _ => {
                     return Err(ParseError {
                         line: token.line,
-                        message: "unexpected `{`, `}`, `[`, `]`, `(` or `)` in command arguments"
-                            .into(),
+                        message: format!(
+                            "unexpected {} in command arguments",
+                            describe_token(&token.kind)
+                        ),
                     });
                 }
             }
@@ -316,24 +473,17 @@ impl Parser {
     }
 
     fn parse_set(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let Some(token) = self.peek().cloned() else {
-            return Err(ParseError {
-                line,
-                message: "expected variable name after `set`".into(),
-            });
+        let name = self.expect_ident_word("variable name after `set`")?;
+        let target = if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket)) {
+            self.advance();
+            let index = self.parse_expr()?;
+            self.expect("`]` after the index", |kind| {
+                matches!(kind, TokenKind::RBracket)
+            })?;
+            LValue::Index { name, index }
+        } else {
+            LValue::Var(name)
         };
-        let name = match &token.kind {
-            TokenKind::Word(word) => word
-                .plain()
-                .filter(|text| is_ident(text))
-                .map(str::to_string),
-            _ => None,
-        }
-        .ok_or_else(|| ParseError {
-            line: token.line,
-            message: "expected variable name after `set`".into(),
-        })?;
-        self.advance();
 
         if self.peek_op() != Some(Op::Assign) {
             return Err(ParseError {
@@ -344,8 +494,11 @@ impl Parser {
         self.advance();
 
         let value = self.parse_expr()?;
-        self.expect_line_end()?;
-        Ok(Stmt::Set { line, name, value })
+        Ok(Stmt::Set {
+            line,
+            target,
+            value,
+        })
     }
 
     /// Parses `[ <condition> ] {` followed by the block body
@@ -358,35 +511,22 @@ impl Parser {
         self.expect("`{` to open the block", |kind| {
             matches!(kind, TokenKind::LBrace)
         })?;
-        self.expect_line_end()?;
         let body = self.parse_block()?;
         Ok((condition, body))
     }
 
-    fn expect_block_close(&mut self, opener: &str, line: usize) -> Result<(), ParseError> {
+    fn expect_close_brace(&mut self, opener: &str, line: usize) -> Result<(), ParseError> {
         match self.peek() {
             Some(Token {
                 kind: TokenKind::RBrace,
                 ..
             }) => {
                 self.advance();
-            }
-            _ => {
-                return Err(ParseError {
-                    line: self.here(),
-                    message: format!("expected `}}` to close `{opener}` from line {line}"),
-                });
-            }
-        }
-        match self.peek() {
-            None => Ok(()),
-            Some(token) if matches!(token.kind, TokenKind::Newline) => {
-                self.skip_newlines();
                 Ok(())
             }
-            Some(token) => Err(ParseError {
-                line: token.line,
-                message: "expected end of line after `}`".into(),
+            _ => Err(ParseError {
+                line: self.here(),
+                message: format!("expected `}}` to close `{opener}` from line {line}"),
             }),
         }
     }
@@ -397,45 +537,31 @@ impl Parser {
         let mut else_body = None;
 
         loop {
-            let close_line = self.here();
-            if !matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RBrace)) {
-                return Err(ParseError {
-                    line: close_line,
-                    message: format!("expected `}}` to close `if` from line {line}"),
-                });
-            }
-            self.advance();
-            self.skip_newlines();
+            self.expect_close_brace("if", line)?;
+            self.skip_separators();
 
-            let Some(token) = self.peek() else { break };
-            let TokenKind::Word(word) = &token.kind else { break };
-            if word.plain() != Some("else") {
-                if token.line == close_line {
-                    return Err(ParseError {
-                        line: token.line,
-                        message: format!(
-                            "unexpected `{}` after `}}`: expected end of line",
-                            word.raw_text()
-                        ),
-                    });
+            let keyword = self.peek_keyword().map(str::to_string);
+            match keyword.as_deref() {
+                Some("elif") => {
+                    self.advance();
+                    let (condition, body) = self.parse_condition_block()?;
+                    branches.push((condition, body));
                 }
-                break;
+                Some("else") => {
+                    self.advance();
+                    if self.peek_keyword() == Some("if") {
+                        self.advance();
+                        let (condition, body) = self.parse_condition_block()?;
+                        branches.push((condition, body));
+                        continue;
+                    }
+                    self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+                    else_body = Some(self.parse_block()?);
+                    self.expect_close_brace("else", line)?;
+                    break;
+                }
+                _ => break,
             }
-
-            let else_line = token.line;
-            self.advance();
-            if self.peek_plain().and_then(|w| w.plain()) == Some("if") {
-                self.advance();
-                let (condition, body) = self.parse_condition_block()?;
-                branches.push((condition, body));
-                continue;
-            }
-
-            self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
-            self.expect_line_end()?;
-            else_body = Some(self.parse_block()?);
-            self.expect_block_close("else", else_line)?;
-            break;
         }
 
         Ok(Stmt::If {
@@ -447,12 +573,200 @@ impl Parser {
 
     fn parse_while(&mut self, line: usize) -> Result<Stmt, ParseError> {
         let (condition, body) = self.parse_condition_block()?;
-        self.expect_block_close("while", line)?;
+        self.expect_close_brace("while", line)?;
         Ok(Stmt::While { line, condition, body })
     }
 
+    fn parse_for(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
+        if self.peek_keyword() != Some("set") {
+            return Err(ParseError {
+                line: self.here(),
+                message: "expected `set` after `for [`".into(),
+            });
+        }
+        self.advance();
+        let var = self.expect_ident_word("loop variable name")?;
+        if self.peek_keyword() != Some("in") {
+            return Err(ParseError {
+                line: self.here(),
+                message: "expected `in` in the loop header".into(),
+            });
+        }
+        self.advance();
+        let iterable = self.parse_expr()?;
+        self.expect("`]` to close the loop header", |kind| {
+            matches!(kind, TokenKind::RBracket)
+        })?;
+        self.expect("`{` to open the block", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+        let body = self.parse_block()?;
+        self.expect_close_brace("for", line)?;
+        Ok(Stmt::For {
+            line,
+            var,
+            iterable,
+            body,
+        })
+    }
+
+    fn parse_switch(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
+        let subject = self.parse_expr()?;
+        self.expect("`]` to close the switch value", |kind| {
+            matches!(kind, TokenKind::RBracket)
+        })?;
+        self.expect("`{` to open the block", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+
+        let mut cases = Vec::new();
+        let mut else_body = None;
+
+        loop {
+            self.skip_separators();
+            match self.peek_keyword() {
+                Some("case") => {
+                    let case_line = self.here();
+                    self.advance();
+                    let mut values = vec![self.parse_expr()?];
+                    while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Comma)) {
+                        self.advance();
+                        values.push(self.parse_expr()?);
+                    }
+                    self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+                    let body = self.parse_block()?;
+                    self.expect_close_brace("case", case_line)?;
+                    cases.push((case_line, values, body));
+                }
+                Some("else") => {
+                    let else_line = self.here();
+                    self.advance();
+                    self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+                    else_body = Some(self.parse_block()?);
+                    self.expect_close_brace("else", else_line)?;
+                }
+                _ => {
+                    self.expect_close_brace("switch", line)?;
+                    break;
+                }
+            }
+        }
+
+        Ok(Stmt::Switch {
+            line,
+            subject,
+            cases,
+            else_body,
+        })
+    }
+
+    fn parse_fn(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        let name = self.expect_ident_word("function name")?;
+        let params = self.parse_params()?;
+
+        // Optional return type annotation: `-> Result<>`
+        if self.peek_keyword() == Some("->") {
+            self.advance();
+            while let Some(token) = self.peek() {
+                match &token.kind {
+                    TokenKind::LBrace => break,
+                    TokenKind::Word(_) => {
+                        self.advance();
+                    }
+                    _ => break,
+                }
+            }
+        }
+
+        self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+        let body = self.parse_block()?;
+        self.expect_close_brace(&format!("fn {name}"), line)?;
+        Ok(Stmt::Function {
+            line,
+            name,
+            params,
+            body,
+        })
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, ParseError> {
+        self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
+        let mut params = Vec::new();
+        loop {
+            while matches!(
+                self.peek().map(|t| &t.kind),
+                Some(TokenKind::Semi | TokenKind::Comma | TokenKind::Newline)
+            ) {
+                self.advance();
+            }
+            let token = self.peek().cloned();
+            match token {
+                None => {
+                    return Err(ParseError {
+                        line: self.last_line,
+                        message: "expected `]` to close the parameters".into(),
+                    });
+                }
+                Some(Token {
+                    kind: TokenKind::RBracket,
+                    ..
+                }) => {
+                    self.advance();
+                    break;
+                }
+                Some(Token {
+                    kind: TokenKind::Word(word),
+                    line,
+                }) => {
+                    let Some(text) = word.plain().map(str::to_string) else {
+                        return Err(ParseError {
+                            line,
+                            message: "expected parameter name".into(),
+                        });
+                    };
+                    self.advance();
+                    let (name, default) = match text.split_once(':') {
+                        Some((name, rest)) if rest.trim().is_empty() => {
+                            let default = self.parse_expr()?;
+                            (name.to_string(), Some(default))
+                        }
+                        Some((name, rest)) => (name.to_string(), Some(parse_expr_snippet(rest.trim(), line)?)),
+                        None => (text, None),
+                    };
+                    if !is_ident(&name) {
+                        return Err(ParseError {
+                            line,
+                            message: format!("invalid parameter name `{name}`"),
+                        });
+                    }
+                    params.push(Param { name, default });
+                }
+                Some(token) => {
+                    return Err(ParseError {
+                        line: token.line,
+                        message: "expected parameter name or `]`".into(),
+                    });
+                }
+            }
+        }
+        Ok(params)
+    }
+
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
-        self.parse_or()
+        let start = self.parse_or()?;
+        if self.peek_keyword() == Some("..") {
+            let line = self.here();
+            self.advance();
+            let end = self.parse_or()?;
+            return Ok(Expr::Range {
+                line,
+                start: Box::new(start),
+                end: Box::new(end),
+            });
+        }
+        Ok(start)
     }
 
     fn parse_or(&mut self) -> Result<Expr, ParseError> {
@@ -563,26 +877,276 @@ impl Parser {
                 message: "expected expression".into(),
             });
         };
-        match token.kind {
+        let line = token.line;
+        let expr = match token.kind {
             TokenKind::LParen => {
                 self.advance();
-                let expr = self.parse_expr()?;
-                self.expect("`)`", |kind| matches!(kind, TokenKind::RParen))?;
-                Ok(expr)
+                self.parse_paren_expr(line)?
+            }
+            TokenKind::LBracket => {
+                self.advance();
+                match self.parse_bracket_items()? {
+                    BracketItems::List(items) => Expr::ArrayLit(items),
+                    BracketItems::Repeat(value, count) => Expr::ArrayRepeat {
+                        line,
+                        value: Box::new(value),
+                        count: Box::new(count),
+                    },
+                }
             }
             TokenKind::Word(word) => {
                 self.advance();
-                word_to_expr(&word)
+                self.parse_word_primary(word)?
+            }
+            TokenKind::CmdSub => {
+                self.advance();
+                let mut words = Vec::new();
+                loop {
+                    let Some(next) = self.peek().cloned() else {
+                        return Err(ParseError {
+                            line,
+                            message: "expected `)` to close `$(`".into(),
+                        });
+                    };
+                    match next.kind {
+                        TokenKind::Word(word) => {
+                            self.advance();
+                            words.push(word);
+                        }
+                        TokenKind::RParen => {
+                            self.advance();
+                            break;
+                        }
+                        TokenKind::Newline => {
+                            return Err(ParseError {
+                                line,
+                                message: "expected `)` to close `$(`".into(),
+                            });
+                        }
+                        _ => {
+                            return Err(ParseError {
+                                line: next.line,
+                                message: "unexpected token inside `$(...)`".into(),
+                            });
+                        }
+                    }
+                }
+                let mut words = words.into_iter();
+                let Some(first) = words.next() else {
+                    return Err(ParseError {
+                        line,
+                        message: "expected command inside `$(...)`".into(),
+                    });
+                };
+                let name = word_to_arg(&first);
+                let args = words.map(|word| word_to_arg(&word)).collect();
+                Expr::Capture {
+                    line,
+                    name: Box::new(name),
+                    args,
+                }
             }
             TokenKind::RParen
             | TokenKind::LBrace
             | TokenKind::RBrace
-            | TokenKind::LBracket
             | TokenKind::RBracket
-            | TokenKind::Newline => Err(ParseError {
-                line: token.line,
-                message: "expected expression".into(),
-            }),
+            | TokenKind::Comma
+            | TokenKind::Semi
+            | TokenKind::Newline => {
+                return Err(ParseError {
+                    line,
+                    message: "expected expression".into(),
+                });
+            }
+        };
+        self.parse_postfix(expr, line)
+    }
+
+    fn parse_paren_expr(&mut self, line: usize) -> Result<Expr, ParseError> {
+        self.skip_newlines();
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
+            self.advance();
+            return Ok(Expr::DictLit(Vec::new()));
         }
+        let first = self.parse_expr()?;
+        if self.peek_keyword() == Some(":") {
+            self.advance();
+            let value = self.parse_expr()?;
+            let mut pairs = vec![(first, value)];
+            while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Comma)) {
+                self.advance();
+                self.skip_newlines();
+                if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
+                    break;
+                }
+                let key = self.parse_expr()?;
+                if self.peek_keyword() != Some(":") {
+                    return Err(ParseError {
+                        line: self.here(),
+                        message: "expected `:` in dict literal".into(),
+                    });
+                }
+                self.advance();
+                let value = self.parse_expr()?;
+                pairs.push((key, value));
+            }
+            self.expect("`)`", |kind| matches!(kind, TokenKind::RParen))?;
+            return Ok(Expr::DictLit(pairs));
+        }
+        let _ = line;
+        self.expect("`)`", |kind| matches!(kind, TokenKind::RParen))?;
+        Ok(first)
+    }
+
+    fn parse_bracket_items(&mut self) -> Result<BracketItems, ParseError> {
+        self.skip_newlines();
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RBracket)) {
+            self.advance();
+            return Ok(BracketItems::List(Vec::new()));
+        }
+        let first = self.parse_expr()?;
+        match self.peek().map(|t| &t.kind) {
+            Some(TokenKind::Semi) => {
+                self.advance();
+                let count = self.parse_expr()?;
+                self.expect("`]`", |kind| matches!(kind, TokenKind::RBracket))?;
+                Ok(BracketItems::Repeat(first, count))
+            }
+            Some(TokenKind::Comma) => {
+                let mut items = vec![first];
+                while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Comma)) {
+                    self.advance();
+                    self.skip_newlines();
+                    if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RBracket)) {
+                        break;
+                    }
+                    items.push(self.parse_expr()?);
+                }
+                self.expect("`]`", |kind| matches!(kind, TokenKind::RBracket))?;
+                Ok(BracketItems::List(items))
+            }
+            _ => {
+                self.expect("`]`", |kind| matches!(kind, TokenKind::RBracket))?;
+                Ok(BracketItems::List(vec![first]))
+            }
+        }
+    }
+
+    fn parse_word_primary(&mut self, word: Word) -> Result<Expr, ParseError> {
+        let line = word.line;
+
+        if word.plain() == Some("Vec")
+            && matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket))
+        {
+            self.advance();
+            return match self.parse_bracket_items()? {
+                BracketItems::List(items) => Ok(Expr::ListLit(items)),
+                BracketItems::Repeat(value, count) => Ok(Expr::MethodCall {
+                    line,
+                    object: Box::new(Expr::ListLit(vec![value])),
+                    method: "repeat".into(),
+                    args: vec![count],
+                }),
+            };
+        }
+
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LParen)) {
+            self.advance();
+            let args = self.parse_call_args()?;
+            if let Some(text) = word.plain() {
+                if let Some((object, method)) = text.rsplit_once('.') {
+                    if is_ident(object) && is_ident(method) {
+                        return Ok(Expr::MethodCall {
+                            line,
+                            object: Box::new(Expr::Var(object.to_string())),
+                            method: method.to_string(),
+                            args,
+                        });
+                    }
+                }
+                if is_ident(text) {
+                    return Ok(Expr::Call {
+                        line,
+                        name: text.to_string(),
+                        args,
+                    });
+                }
+            }
+            if let Some(name) = word.var_name() {
+                return Ok(Expr::Call {
+                    line,
+                    name: name.to_string(),
+                    args,
+                });
+            }
+            if let [Part::Var(variable), Part::Text(tail)] = word.parts.as_slice() {
+                if let Some(method) = tail.strip_prefix('.') {
+                    if is_ident(method) {
+                        return Ok(Expr::MethodCall {
+                            line,
+                            object: Box::new(Expr::Var(variable.clone())),
+                            method: method.to_string(),
+                            args,
+                        });
+                    }
+                }
+            }
+            return Err(ParseError {
+                line,
+                message: format!("`{}` cannot be called", word.raw_text()),
+            });
+        }
+
+        word_to_expr(&word)
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<Expr>, ParseError> {
+        let mut args = Vec::new();
+        self.skip_newlines();
+        if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
+            self.advance();
+            return Ok(args);
+        }
+        loop {
+            args.push(self.parse_expr()?);
+            self.skip_newlines();
+            match self.peek().map(|t| &t.kind) {
+                Some(TokenKind::Comma) => {
+                    self.advance();
+                    self.skip_newlines();
+                    if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::RParen)) {
+                        self.advance();
+                        break;
+                    }
+                }
+                Some(TokenKind::RParen) => {
+                    self.advance();
+                    break;
+                }
+                _ => {
+                    return Err(ParseError {
+                        line: self.here(),
+                        message: "expected `,` or `)` in arguments".into(),
+                    });
+                }
+            }
+        }
+        Ok(args)
+    }
+
+    fn parse_postfix(&mut self, mut expr: Expr, line: usize) -> Result<Expr, ParseError> {
+        while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket)) {
+            self.advance();
+            let index = self.parse_expr()?;
+            self.expect("`]` after the index", |kind| {
+                matches!(kind, TokenKind::RBracket)
+            })?;
+            expr = Expr::Index {
+                line,
+                object: Box::new(expr),
+                index: Box::new(index),
+            };
+        }
+        Ok(expr)
     }
 }

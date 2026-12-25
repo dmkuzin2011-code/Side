@@ -56,6 +56,9 @@ pub enum TokenKind {
     RBrace,
     LBracket,
     RBracket,
+    Comma,
+    Semi,
+    CmdSub,
     Newline,
 }
 
@@ -119,6 +122,19 @@ pub fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
                 chars.next();
                 TokenKind::RBracket
             }
+            ',' => {
+                chars.next();
+                TokenKind::Comma
+            }
+            ';' => {
+                chars.next();
+                TokenKind::Semi
+            }
+            '$' if chars.clone().nth(1) == Some('(') => {
+                chars.next();
+                chars.next();
+                TokenKind::CmdSub
+            }
             _ => TokenKind::Word(lex_word(&mut chars, line)?),
         };
         tokens.push(Token { kind, line });
@@ -150,7 +166,9 @@ fn lex_word(
 
     while let Some(&c) = chars.peek() {
         match c {
-            ' ' | '\t' | '\r' | '\n' | '(' | ')' | '{' | '}' | '[' | ']' => break,
+            ' ' | '\t' | '\r' | '\n' | '(' | ')' | '{' | '}' | '[' | ']' | ',' | ';' => {
+                break;
+            }
             '\'' => {
                 chars.next();
                 quoted = true;
@@ -160,6 +178,11 @@ fn lex_word(
                         Some(ch) => text.push(ch),
                         None => return Err(unclosed(line)),
                     }
+                }
+                // a colon right after the closing quote starts a separate token,
+                // so dict literals like ("key": value) work without spaces
+                if chars.peek() == Some(&':') {
+                    break;
                 }
             }
             '"' => {
@@ -195,8 +218,14 @@ fn lex_word(
                         None => return Err(unclosed(line)),
                     }
                 }
+                if chars.peek() == Some(&':') {
+                    break;
+                }
             }
             '$' => {
+                if chars.clone().nth(1) == Some('(') {
+                    break;
+                }
                 if let Some(name) = read_var(chars) {
                     flush(&mut parts, &mut text);
                     parts.push(Part::Var(name));

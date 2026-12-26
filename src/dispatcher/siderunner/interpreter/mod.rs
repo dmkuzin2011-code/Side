@@ -1,6 +1,6 @@
 mod ast;
-mod async_std;
 mod eval;
+mod stdlib;
 mod lexer;
 mod modules;
 mod parser;

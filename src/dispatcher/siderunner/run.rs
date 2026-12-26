@@ -8,10 +8,11 @@ use crate::config::CONFIG;
 pub fn run_script_file(
     path: &str,
     dry_run: bool,
+    write_on: Option<bool>,
     extra_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let content = fs::read_to_string(path)?;
-    let write_on = CONFIG.lock().unwrap().settings.write_on;
+    let write_on = write_on.unwrap_or_else(|| CONFIG.lock().unwrap().settings.write_on);
     let base_dir = Path::new(path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());

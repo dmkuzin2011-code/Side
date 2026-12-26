@@ -29,20 +29,36 @@ pub fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
 
     let main_toml = scripts_dir.join("main.toml");
     if !main_toml.exists() {
-        let example = r#"[[script]]
+        let example = r#"[settings]
+write_on = false
+
+[[script]]
 name = "build"
 bin = "cargo"
 args = ["build", "--release"]
-
-[settings]
-write_on = off
 
 [[script]]
 name = "test"
 bin = "cargo"
 args = ["test"]
+
+[[script]]
+name = "hello"
+file = "hello.side"
 "#;
         fs::write(&main_toml, example)?;
+    }
+
+    let hello_side = scripts_dir.join("hello.side");
+    if !hello_side.exists() {
+        let hello_example = r#"# Task defined in scripts/main.toml: `side run hello -- <name>`
+set name = "world";
+if [ len($args) > 0 ] {
+    set name = $args[0];
+}
+print("Hello, $name!");
+"#;
+        fs::write(&hello_side, hello_example)?;
     }
 
     let proxy_toml = scripts_dir.join("proxy.toml");
@@ -84,6 +100,7 @@ location = "/web"
     next.add_column(Column::new("Command").style(Style::parse("cyan").unwrap_or_default()));
     next.add_column(Column::new("Description"));
     next.add_row_cells(["side run build", "run script from scripts/main.toml"]);
+    next.add_row_cells(["side run hello -- Alice", "run a .side script task with args"]);
     next.add_row_cells(["side alias add b build", "remember an alias"]);
     next.add_row_cells([
         "side proxy --nginx",

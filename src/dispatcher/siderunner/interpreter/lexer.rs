@@ -198,6 +198,10 @@ fn lex_word(
                             chars.next();
                             match chars.next() {
                                 Some('$') => text.push('$'),
+                                Some('n') => text.push('\n'),
+                                Some('r') => text.push('\r'),
+                                Some('t') => text.push('\t'),
+                                Some('0') => text.push('\0'),
                                 Some(esc) => text.push(esc),
                                 None => return Err(unclosed(line)),
                             }

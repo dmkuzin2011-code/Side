@@ -11,6 +11,7 @@ toml="0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "signal", "sync", "macros"] }
 dirs = "5.0"
 regex = "1"
+libloading = "0.8"
 [[bin]]
 name = "pack"
 path = "src/bin/pack.rs"

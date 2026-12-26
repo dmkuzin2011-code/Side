@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use super::stdlib::native::LibraryHandle;
+use super::stdlib::net::{ConnectionHandle, ListenerHandle};
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
@@ -17,6 +20,9 @@ pub enum Value {
     Option(Rc<Option<Value>>),
     File(Rc<RefCell<FileHandle>>),
     Process(Rc<RefCell<std::process::Child>>),
+    Listener(Rc<RefCell<ListenerHandle>>),
+    Connection(Rc<RefCell<ConnectionHandle>>),
+    Library(Rc<RefCell<LibraryHandle>>),
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +69,9 @@ impl PartialEq for Value {
             (Value::Option(a), Value::Option(b)) => a == b,
             (Value::File(a), Value::File(b)) => Rc::ptr_eq(a, b),
             (Value::Process(a), Value::Process(b)) => Rc::ptr_eq(a, b),
+            (Value::Listener(a), Value::Listener(b)) => Rc::ptr_eq(a, b),
+            (Value::Connection(a), Value::Connection(b)) => Rc::ptr_eq(a, b),
+            (Value::Library(a), Value::Library(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -83,7 +92,13 @@ impl Value {
             Value::Null => false,
             Value::Array(items) | Value::List(items) => !items.borrow().is_empty(),
             Value::Dict(map) => !map.borrow().is_empty(),
-            Value::Result(_) | Value::Option(_) | Value::File(_) | Value::Process(_) => true,
+            Value::Result(_)
+            | Value::Option(_)
+            | Value::File(_)
+            | Value::Process(_)
+            | Value::Listener(_)
+            | Value::Connection(_)
+            | Value::Library(_) => true,
         }
     }
 
@@ -119,6 +134,11 @@ impl Value {
             },
             Value::File(file) => format!("File({})", file.borrow().path.display()),
             Value::Process(process) => format!("Process({})", process.borrow().id()),
+            Value::Listener(listener) => format!("Listener({})", listener.borrow().local_addr),
+            Value::Connection(connection) => {
+                format!("Connection({})", connection.borrow().peer_addr)
+            }
+            Value::Library(library) => format!("Library({})", library.borrow().path),
         }
     }
 
@@ -136,6 +156,9 @@ impl Value {
             Value::Option(_) => "option",
             Value::File(_) => "file",
             Value::Process(_) => "process",
+            Value::Listener(_) => "listener",
+            Value::Connection(_) => "connection",
+            Value::Library(_) => "library",
         }
     }
 }

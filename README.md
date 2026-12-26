@@ -52,7 +52,14 @@ Instead of cluttering your terminal with long commands, you can define them in `
 name = "build"
 bin = "cargo"
 args = ["build", "--release"]
+
+[[script]]
+name = "hello"
+file = "hello.side"
+args = ["world"]
 ```
+`bin` tasks run a binary; `file` tasks run a `.side` script (resolved relative to the current directory or `scripts/`). Task `args` and extra CLI arguments (`side run hello -- Alice`) are passed to `.side` scripts as `$args`. An optional `[settings]` table overrides the global settings for the project, e.g. `write_on = true` prints the interpreter's command trace. `side init` creates a ready-to-run `hello.side` task.
+
 Shell-like syntax.
 ```
 echo "Hello, World!"
@@ -190,6 +197,91 @@ set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:
 
 `async::fetch` runs one request and returns `Result` with the response body; `async::fetch_all` spawns every request as an independent `'static` tokio task, so they run concurrently, and returns a vec of `Result`s in the input order.
 
+**Server sockets**
+
+`#include std::net` — TCP servers and clients:
+
+- `net::listen(addr)` binds a listener and returns a `listener` with `accept()`, `accept_timeout(ms)` (returns an `Option`), `local_addr()` and `close()`.
+- `net::connect(addr)` opens an outgoing connection and returns a `connection`.
+- A `connection` has `read()` (next chunk, `""` on EOF), `read_until(marker)` and `read_line()` (both return an `Option`, `None` when the peer closes first), `read_to_end()`, `write(text)`, `set_timeout(ms)` (`0` disables the timeout), `peer_addr()`, `local_addr()` and `close()`.
+- `server.serve(handler[, limit])` accepts connections in a loop and calls the `fn handler(client)` defined in the script for each one (`limit` stops after that many connections); the handler writes the response and closes the connection.
+
+String literals support `\n`, `\r`, `\t`, `\0` escapes, so a plain HTTP server fits in a short script (see [examples/http-server.side](examples/http-server.side)):
+
+```side
+#include std::net
+
+set server = net::listen("127.0.0.1:8080");
+print("listening on", server.local_addr());
+
+while [ true ] {
+    set client = server.accept();
+    client.set_timeout(5000);
+    set request = client.read_until("\r\n\r\n");
+    if [ request.is_some() ] {
+        set body = "<h1>Hello from Side</h1>";
+        set response = "HTTP/1.1 200 OK\r\nContent-Length: " + str(len($body)) + "\r\nConnection: close\r\n\r\n" + $body;
+        client.write($response);
+    }
+    client.close();
+}
+```
+
+Connections are handled one at a time (the loop is synchronous); `accept_timeout` lets a loop poll for new clients between handling existing connections, `serve` hides the accept loop behind a handler function, and `set_timeout` keeps a slow client from blocking the server forever.
+
+**HTTP helpers**
+
+`#include std::http` — server and client helpers on top of `std::net`:
+
+- `http::parse_request(text)` → dict with `method`, `path`, `version`, `headers` (dict, lowercased names) and `body`.
+- `http::response(status, body[, content_type])` → complete HTTP/1.1 response with `Content-Length` and `Connection: close`.
+- `http::request(method, url[, headers_dict, body])` → `Result` with a dict of `status`, `headers` and `body`.
+
+```side
+#include std::net
+#include std::http
+
+fn handle [client] {
+    set request = client.read_until("\r\n\r\n");
+    if [ request.is_some() ] {
+        set req = http::parse_request(request.unwrap());
+        set path = $req["path"];
+        client.write(http::response(200, "path: " + $path));
+    }
+    client.close();
+}
+
+set server = net::listen("127.0.0.1:8080");
+server.serve("handle");
+
+set r = http::request("GET", "http://127.0.0.1:8080/health");
+if [ r.is_ok() ] {
+    set resp = r.unwrap();
+    print($resp["status"], $resp["body"]);
+}
+```
+
+See [examples/http-server.side](examples/http-server.side) and [examples/http-client.side](examples/http-client.side) for a complete client/server pair.
+
+**Native libraries**
+
+`#include std::native` — load `.dll` / `.so` / `.dylib` libraries and call their C-ABI functions:
+
+```side
+#include std::native
+
+set lib = native::load("./math.dll");
+if [ lib.has("add") ] {
+    set sum = lib.call("add", 2, 3);            # int args -> int
+    set half = lib.call_float("half", 8.0);     # float args -> float
+    set text = lib.call_text("greet", "hi");    # C strings -> C string
+    print($sum, $half, $text);
+}
+lib.close();
+```
+
+`call` passes up to 6 `int64` arguments and returns an `int`, `call_float` does the same with doubles, and `call_text` passes C strings and expects a C string back. The caller is responsible for matching the library's ABI. The library stays loaded until `lib.close()` or the end of the script.
+
 **Modules**
 
 ```side
@@ -199,7 +291,7 @@ set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:
 #include super::math          # loads .venv/math.side next to the script
 ```
 
-Standard modules (`vector`, `string`, `io`, `exception`, `math`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
 
 **Files**
 

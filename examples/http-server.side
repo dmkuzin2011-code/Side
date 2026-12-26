@@ -1,0 +1,30 @@
+# http-server.side — a minimal HTTP server written in Side (std::net + std::http).
+# Run:   side run examples/http-server.side
+# Check: side run examples/http-client.side -- http://127.0.0.1:8080/hello
+#include std::net
+#include std::http
+
+fn handle [client] {
+    client.set_timeout(5000);
+    set request = client.read_until("\r\n\r\n");
+    if [ request.is_some() ] {
+        set req = http::parse_request(request.unwrap());
+        set method = $req["method"];
+        set path = $req["path"];
+        set peer = client.peer_addr();
+        print("request:", $method, $path, "from", $peer);
+
+        if [ $path == "/hello" ] {
+            set body = "<h1>Hello from Side</h1>";
+            set response = http::response(200, $body, "text/html; charset=utf-8");
+        } else {
+            set response = http::response(404, "not found");
+        }
+        client.write($response);
+    }
+    client.close();
+}
+
+set server = net::listen("127.0.0.1:8080");
+print("listening on", server.local_addr());
+server.serve("handle");

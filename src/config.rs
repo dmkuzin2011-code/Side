@@ -27,6 +27,20 @@ pub struct Settings {
     pub write_on: bool,
 }
 
+/// `[settings]` section of scripts/main.toml; unset fields fall back to the global settings
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSettings {
+    #[serde(default)]
+    pub write_on: Option<bool>,
+}
+
+/// Parsed scripts/main.toml: the tasks and the per-project settings
+#[derive(Debug, Clone, Default)]
+pub struct Project {
+    pub scripts: HashMap<String, ScriptEntry>,
+    pub settings: ProjectSettings,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -131,11 +145,13 @@ impl AppConfig {
         Self::scripts_dir().is_dir() && Self::bin_dir().is_dir()
     }
 
-    pub fn parse_scripts(content: &str) -> Result<HashMap<String, ScriptEntry>, String> {
+    pub fn parse_project(content: &str) -> Result<Project, String> {
         #[derive(Deserialize)]
         struct ScriptsToml {
             #[serde(default)]
             script: Vec<ScriptEntry>,
+            #[serde(default)]
+            settings: ProjectSettings,
         }
 
         let parsed: ScriptsToml = toml::from_str(content).map_err(|e| e.to_string())?;
@@ -155,18 +171,26 @@ impl AppConfig {
             }
             scripts.insert(entry.name.clone(), entry);
         }
-        Ok(scripts)
+        Ok(Project {
+            scripts,
+            settings: parsed.settings,
+        })
     }
 
-    pub fn load_scripts_from(path: &Path) -> Result<HashMap<String, ScriptEntry>, String> {
+    #[cfg(test)]
+    pub fn parse_scripts(content: &str) -> Result<HashMap<String, ScriptEntry>, String> {
+        Self::parse_project(content).map(|project| project.scripts)
+    }
+
+    pub fn load_project_from(path: &Path) -> Result<Project, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        Self::parse_scripts(&content)
+        Self::parse_project(&content)
             .map_err(|e| format!("failed to parse {}: {e}", path.display()))
     }
 
-    pub fn load_scripts() -> Result<HashMap<String, ScriptEntry>, String> {
-        Self::load_scripts_from(&Self::scripts_dir().join("main.toml"))
+    pub fn load_project() -> Result<Project, String> {
+        Self::load_project_from(&Self::scripts_dir().join("main.toml"))
     }
 
     pub fn resolve_bin_path(name: &str) -> PathBuf {
@@ -260,6 +284,42 @@ bin = "cargo"
         )
         .unwrap_err();
         assert!(err.contains("empty name"));
+    }
+
+    #[test]
+    fn parse_project_reads_settings_and_language_tasks() {
+        let project = AppConfig::parse_project(
+            r#"
+[settings]
+write_on = true
+
+[[script]]
+name = "hello"
+file = "hello.side"
+args = ["world"]
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(project.settings.write_on, Some(true));
+        let hello = &project.scripts["hello"];
+        assert_eq!(hello.file.as_deref(), Some(Path::new("hello.side")));
+        assert_eq!(hello.args, Some(vec!["world".to_string()]));
+    }
+
+    #[test]
+    fn parse_project_without_settings_leaves_global_fallback() {
+        let project = AppConfig::parse_project(
+            r#"
+[[script]]
+name = "build"
+bin = "cargo"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(project.settings.write_on, None);
+        assert!(project.scripts.contains_key("build"));
     }
 
     #[test]

@@ -1,0 +1,21 @@
+# http-client.side — sends an HTTP request and prints the response.
+# Run: side run examples/http-client.side -- http://127.0.0.1:8080/hello
+#include std::http
+
+set url = "http://127.0.0.1:8080/hello";
+if [ len($args) > 0 ] {
+    set url = $args[0];
+}
+
+set resp = http::request("GET", $url);
+if [ resp.is_err() ] {
+    set reason = resp.unwrap_or("request failed");
+    print("error:", $reason);
+    exit;
+}
+
+set response = resp.unwrap();
+set status = $response["status"];
+set body = $response["body"];
+print("status:", $status);
+print($body);

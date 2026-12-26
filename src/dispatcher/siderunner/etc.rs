@@ -29,13 +29,18 @@ pub fn cmd_run(
 
     // 2. if target is an existing file, run it directly (.side syntax)
     if Path::new(&target).exists() {
-        return run_script_file(&target, dry_run, extra_args);
+        return run_script_file(&target, dry_run, None, extra_args);
     }
 
     // 3. look up script in scripts/main.toml next to the current directory
     ensure_initialized()?;
-    let scripts = AppConfig::load_scripts()?;
-    let entry = scripts
+    let project = AppConfig::load_project()?;
+    let write_on = project
+        .settings
+        .write_on
+        .unwrap_or_else(|| CONFIG.lock().unwrap().settings.write_on);
+    let entry = project
+        .scripts
         .get(&target)
         .ok_or_else(|| format!("Script/alias not found: {target}"))?;
 
@@ -43,11 +48,13 @@ pub fn cmd_run(
         (Some(bin), _) => {
             let mut args: Vec<String> = entry.args.clone().unwrap_or_default();
             args.extend(extra_args.iter().cloned());
-            run_binary_cmd(bin, &args, dry_run)
+            run_binary_cmd(bin, &args, dry_run, write_on)
         }
         (None, Some(file)) => {
+            let mut args: Vec<String> = entry.args.clone().unwrap_or_default();
+            args.extend(extra_args.iter().cloned());
             let path = resolve_script_path(file)?;
-            run_script_file(&path.to_string_lossy(), dry_run, extra_args)
+            run_script_file(&path.to_string_lossy(), dry_run, Some(write_on), &args)
         }
         _ => Err(format!("Script {target} has neither bin nor file").into()),
     }
@@ -71,8 +78,8 @@ fn run_binary_cmd(
     bin: &str,
     args: &[String],
     dry_run: bool,
+    write_on: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let write_on = CONFIG.lock().unwrap().settings.write_on;
     let cmdline = if args.is_empty() {
         bin.to_string()
     } else {

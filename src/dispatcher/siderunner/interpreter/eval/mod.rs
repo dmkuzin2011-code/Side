@@ -11,17 +11,46 @@ use regex::Regex;
 
 use super::ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
 use super::lexer::Part;
+use super::modules::SourceMap;
 use super::value::{FileHandle, FileMode, StdResult, Value};
+
+/// One scope an error passed through: the function it happened in and its line
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorFrame {
+    pub function: String,
+    pub line: usize,
+    /// Resolved script or module file for `line`, `None` when the source is anonymous
+    pub file: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeError {
     pub line: usize,
     pub message: String,
+    /// Innermost frame first, filled while the error unwinds through calls
+    pub trace: Vec<ErrorFrame>,
+}
+
+impl RuntimeError {
+    pub fn new(line: usize, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            message: message.into(),
+            trace: Vec::new(),
+        }
+    }
 }
 
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Line [{}]: {}", self.line, self.message)
+        write!(f, "Line [{}]: {}", self.line, self.message)?;
+        for frame in &self.trace {
+            match &frame.file {
+                Some(file) => write!(f, "\n  at {} ({}:{})", frame.function, file, frame.line)?,
+                None => write!(f, "\n  at {} (line {})", frame.function, frame.line)?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -66,6 +95,17 @@ pub fn execute_with_args(
     runner: &mut dyn CommandRunner,
     args: &[String],
 ) -> Result<(), RuntimeError> {
+    let map = SourceMap::default();
+    execute_with_source(program, runner, args, &map)
+}
+
+/// Executes a program and maps error lines back to files through `source_map`
+pub fn execute_with_source(
+    program: &[Stmt],
+    runner: &mut dyn CommandRunner,
+    args: &[String],
+    source_map: &SourceMap,
+) -> Result<(), RuntimeError> {
     let mut functions = HashMap::new();
     for stmt in program {
         if let Stmt::Function {
@@ -88,21 +128,47 @@ pub fn execute_with_args(
         functions,
         last_status: Cell::new(0),
         args: args.to_vec(),
+        source_map,
+        call_stack: Vec::new(),
     };
-    match interpreter.exec_block(program)? {
+    let outcome = interpreter.exec_block(program);
+    let flow = match outcome {
+        Ok(flow) => flow,
+        Err(mut error) => {
+            if error.trace.is_empty() {
+                let (file, line) = source_map.resolve(error.line);
+                error.trace.push(ErrorFrame {
+                    function: "main".to_string(),
+                    line,
+                    file,
+                });
+            }
+            return Err(error);
+        }
+    };
+    let with_main_frame = |mut error: RuntimeError, line: usize| {
+        let (file, resolved) = source_map.resolve(line);
+        error.trace.push(ErrorFrame {
+            function: "main".to_string(),
+            line: resolved,
+            file,
+        });
+        error
+    };
+    match flow {
         Flow::Next | Flow::Exit => Ok(()),
-        Flow::Break(line) => Err(RuntimeError {
+        Flow::Break(line) => Err(with_main_frame(
+            RuntimeError::new(line, "`break` outside of a loop"),
             line,
-            message: "`break` outside of a loop".into(),
-        }),
-        Flow::Continue(line) => Err(RuntimeError {
+        )),
+        Flow::Continue(line) => Err(with_main_frame(
+            RuntimeError::new(line, "`continue` outside of a loop"),
             line,
-            message: "`continue` outside of a loop".into(),
-        }),
-        Flow::Return(line, _) => Err(RuntimeError {
+        )),
+        Flow::Return(line, _) => Err(with_main_frame(
+            RuntimeError::new(line, "`return` outside of a function"),
             line,
-            message: "`return` outside of a function".into(),
-        }),
+        )),
     }
 }
 
@@ -112,6 +178,8 @@ struct Interpreter<'a> {
     functions: HashMap<String, Function>,
     last_status: Cell<i64>,
     args: Vec<String>,
+    source_map: &'a SourceMap,
+    call_stack: Vec<String>,
 }
 
 impl Interpreter<'_> {
@@ -294,13 +362,10 @@ impl Interpreter<'_> {
                     println!("{}", values.join(" "));
                     return Ok(Flow::Next);
                 }
-                let status =
-                    self.runner
-                        .run(*line, &name, &values)
-                        .map_err(|message| RuntimeError {
-                            line: *line,
-                            message,
-                        })?;
+                let status = self
+                    .runner
+                    .run(*line, &name, &values)
+                    .map_err(|message| RuntimeError::new(*line, message))?;
                 self.last_status.set(status as i64);
                 Ok(Flow::Next)
             }
@@ -312,14 +377,14 @@ impl Interpreter<'_> {
             let start = self.eval(start, line)?;
             let end = self.eval(end, line)?;
             let (Value::Int(a), Value::Int(b)) = (&start, &end) else {
-                return Err(RuntimeError {
+                return Err(RuntimeError::new(
                     line,
-                    message: format!(
+                    format!(
                         "range bounds must be int, got {} and {}",
                         start.type_name(),
                         end.type_name()
                     ),
-                });
+                ));
             };
             return Ok(if a < b {
                 (*a..*b).map(Value::Int).collect()
@@ -337,10 +402,10 @@ impl Interpreter<'_> {
                 .map(|key| Value::Str(key.clone()))
                 .collect()),
             Value::Str(text) => Ok(text.chars().map(|c| Value::Str(c.to_string())).collect()),
-            other => Err(RuntimeError {
+            other => Err(RuntimeError::new(
                 line,
-                message: format!("cannot iterate over {}", other.type_name()),
-            }),
+                format!("cannot iterate over {}", other.type_name()),
+            )),
         }
     }
 
@@ -366,10 +431,10 @@ impl Interpreter<'_> {
             }
             _ => {}
         }
-        Err(RuntimeError {
+        Err(RuntimeError::new(
             line,
-            message: format!("undefined variable `{name}`"),
-        })
+            format!("undefined variable `{name}`"),
+        ))
     }
 
     fn interpolate(&self, parts: &[Part], line: usize) -> Result<String, RuntimeError> {
@@ -401,13 +466,10 @@ impl Interpreter<'_> {
                 for arg in args {
                     values.push(self.eval_string(arg, *capture_line)?);
                 }
-                let (status, output) =
-                    self.runner
-                        .capture(*capture_line, &name, &values)
-                        .map_err(|message| RuntimeError {
-                            line: *capture_line,
-                            message,
-                        })?;
+                let (status, output) = self
+                    .runner
+                    .capture(*capture_line, &name, &values)
+                    .map_err(|message| RuntimeError::new(*capture_line, message))?;
                 self.last_status.set(status as i64);
                 let text = output.trim().to_string();
                 match text.parse::<i64>() {
@@ -430,16 +492,16 @@ impl Interpreter<'_> {
                 let value = self.eval(value, *repeat_line)?;
                 let count = self.eval(count, *repeat_line)?;
                 let Value::Int(count) = count else {
-                    return Err(RuntimeError {
-                        line: *repeat_line,
-                        message: format!("array size must be int, got {}", count.type_name()),
-                    });
+                    return Err(RuntimeError::new(
+                        *repeat_line,
+                        format!("array size must be int, got {}", count.type_name()),
+                    ));
                 };
                 if count < 0 {
-                    return Err(RuntimeError {
-                        line: *repeat_line,
-                        message: format!("array size must not be negative: {count}"),
-                    });
+                    return Err(RuntimeError::new(
+                        *repeat_line,
+                        format!("array size must not be negative: {count}"),
+                    ));
                 }
                 let items = vec![value; count as usize];
                 Ok(Value::Array(Rc::new(RefCell::new(items))))
@@ -456,20 +518,20 @@ impl Interpreter<'_> {
                 for (key, value) in pairs {
                     let key = self.eval(key, line)?;
                     let Value::Str(key) = key else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("dict keys must be strings, got {}", key.type_name()),
-                        });
+                            format!("dict keys must be strings, got {}", key.type_name()),
+                        ));
                     };
                     let value = self.eval(value, line)?;
                     map.insert(key, value);
                 }
                 Ok(Value::Dict(Rc::new(RefCell::new(map))))
             }
-            Expr::Range { line, .. } => Err(RuntimeError {
-                line: *line,
-                message: "a range can only be used in a `for` loop".into(),
-            }),
+            Expr::Range { line, .. } => Err(RuntimeError::new(
+                *line,
+                "a range can only be used in a `for` loop",
+            )),
             Expr::Index {
                 line: index_line,
                 object,
@@ -510,10 +572,10 @@ impl Interpreter<'_> {
                     UnaryOp::Negate => match value {
                         Value::Int(n) => Ok(Value::Int(-n)),
                         Value::Float(f) => Ok(Value::Float(-f)),
-                        other => Err(RuntimeError {
+                        other => Err(RuntimeError::new(
                             line,
-                            message: format!("cannot negate {}", other.type_name()),
-                        }),
+                            format!("cannot negate {}", other.type_name()),
+                        )),
                     },
                 }
             }
@@ -547,14 +609,14 @@ impl Interpreter<'_> {
     ) -> Result<Value, RuntimeError> {
         if let Some(function) = self.functions.get(name).cloned() {
             if args.len() > function.params.len() {
-                return Err(RuntimeError {
+                return Err(RuntimeError::new(
                     line,
-                    message: format!(
+                    format!(
                         "`{name}` expects at most {} argument(s), got {}",
                         function.params.len(),
                         args.len()
                     ),
-                });
+                ));
             }
             let mut env: HashMap<String, Value> = HashMap::new();
             for (index, param) in function.params.iter().enumerate() {
@@ -566,34 +628,86 @@ impl Interpreter<'_> {
                     self.variables = saved;
                     evaluated?
                 } else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!("missing argument `{}` for `{name}`", param.name),
-                    });
+                        format!("missing argument `{}` for `{name}`", param.name),
+                    ));
                 };
                 env.insert(param.name.clone(), value);
             }
             let saved = std::mem::replace(&mut self.variables, env);
+            self.call_stack.push(name.to_string());
             let result = self.exec_block(&function.body);
+            self.call_stack.pop();
             self.variables = saved;
-            return match result? {
+            let flow = match result {
+                Ok(flow) => flow,
+                Err(mut error) => {
+                    self.attach_call_frame(&mut error, name, line);
+                    return Err(error);
+                }
+            };
+            return match flow {
                 Flow::Return(_, value) => Ok(value),
                 Flow::Next => Ok(Value::Null),
-                Flow::Break(l) => Err(RuntimeError {
-                    line: l,
-                    message: "`break` outside of a loop".into(),
-                }),
-                Flow::Continue(l) => Err(RuntimeError {
-                    line: l,
-                    message: "`continue` outside of a loop".into(),
-                }),
-                Flow::Exit => Err(RuntimeError {
+                Flow::Break(l) => {
+                    Err(self.scope_error(RuntimeError::new(l, "`break` outside of a loop")))
+                }
+                Flow::Continue(l) => {
+                    Err(self.scope_error(RuntimeError::new(l, "`continue` outside of a loop")))
+                }
+                Flow::Exit => Err(self.scope_error(RuntimeError::new(
                     line,
-                    message: "`exit` is only allowed outside of functions".into(),
-                }),
+                    "`exit` is only allowed outside of functions",
+                ))),
             };
         }
         self.call_builtin(line, name, args)
+    }
+
+    fn location_for_line(&self, line: usize) -> (Option<String>, usize) {
+        self.source_map.resolve(line)
+    }
+
+    /// Adds the failing scope (first error) or the caller scope to the trace
+    fn attach_call_frame(&mut self, error: &mut RuntimeError, function: &str, call_line: usize) {
+        if error.trace.is_empty() {
+            let (file, line) = self.location_for_line(error.line);
+            error.trace.push(ErrorFrame {
+                function: function.to_string(),
+                line,
+                file,
+            });
+        }
+        let caller = self
+            .call_stack
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "main".to_string());
+        let (file, line) = self.location_for_line(call_line);
+        error.trace.push(ErrorFrame {
+            function: caller,
+            line,
+            file,
+        });
+    }
+
+    /// An error produced by the interpreter itself inside the current function
+    fn scope_error(&self, mut error: RuntimeError) -> RuntimeError {
+        if error.trace.is_empty() {
+            let function = self
+                .call_stack
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "main".to_string());
+            let (file, line) = self.location_for_line(error.line);
+            error.trace.push(ErrorFrame {
+                function,
+                line,
+                file,
+            });
+        }
+        error
     }
 }
 

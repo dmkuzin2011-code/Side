@@ -16,6 +16,10 @@ libloading = "0.8"
 name = "pack"
 path = "src/bin/pack.rs"
 
+[[bench]]
+name = "interpreter"
+harness = false
+
 [profile.release]
 lto = true
 strip = true

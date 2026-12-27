@@ -7,7 +7,7 @@ fn std_includes_are_validated() {
                 None,
             )
             .unwrap();
-    assert!(expanded.contains("echo hi"));
+    assert!(expanded.source.contains("echo hi"));
     let err = expand_includes("#include std::nope\n", None).unwrap_err();
     assert!(err.to_string().contains("unknown standard module"), "{err}");
 }
@@ -25,7 +25,7 @@ fn user_module_is_loaded_from_venv_folder() {
 
     let source = "#include super::math\nset x = double(21);\necho $x;\n";
     let expanded = expand_includes(source, Some(&dir)).unwrap();
-    let program = parse(&expanded).unwrap();
+    let program = parse(&expanded.source).unwrap();
     let mut runner = MockRunner::default();
     execute(&program, &mut runner).unwrap();
     assert_eq!(runner.calls, vec!["echo 42"]);
@@ -233,28 +233,6 @@ fn async_fetch_all_runs_requests_concurrently() {
     );
 }
 
-struct ChannelRunner {
-    tx: std::sync::mpsc::Sender<String>,
-}
-
-impl CommandRunner for ChannelRunner {
-    fn run(&mut self, _line: usize, name: &str, args: &[String]) -> Result<i32, String> {
-        if name == "echo" {
-            let _ = self.tx.send(args.join(" "));
-        }
-        Ok(0)
-    }
-
-    fn capture(
-        &mut self,
-        _line: usize,
-        _name: &str,
-        _args: &[String],
-    ) -> Result<(i32, String), String> {
-        Ok((0, String::new()))
-    }
-}
-
 #[test]
 fn tcp_listener_accepts_connections() {
     use std::io::{Read, Write};
@@ -439,6 +417,31 @@ pub extern "C" fn half(x: f64) -> f64 {
 pub extern "C" fn greet(name: *const std::os::raw::c_char) -> *const std::os::raw::c_char {
     name
 }
+
+#[no_mangle]
+pub extern "C" fn add32(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[no_mangle]
+pub extern "C" fn sub_u8(a: u8, b: u8) -> u8 {
+    a.wrapping_sub(b)
+}
+
+#[no_mangle]
+pub extern "C" fn addf32(a: f32, b: f32) -> f32 {
+    a + b
+}
+
+#[no_mangle]
+pub extern "C" fn is_even(a: i32) -> bool {
+    a % 2 == 0
+}
+
+#[no_mangle]
+pub extern "C" fn touch(a: i32) {
+    let _ = a;
+}
 "#,
     )
     .unwrap();
@@ -613,6 +616,154 @@ if [ resp.is_ok() ] {{
     ))
     .unwrap();
     assert_eq!(calls, vec!["echo 201 created", "echo text/plain"]);
+
+    server.join().unwrap();
+}
+
+#[test]
+fn native_library_calls_typed_symbols() {
+    let library_path = build_native_fixture("typed");
+    let path = library_path.to_string_lossy().replace('\\', "/");
+
+    let calls = run_program(&format!(
+        "set lib = native::load(\"{path}\");
+set s32 = lib.call_i32(\"add32\", 2, 3);
+set t32 = typeof($s32);
+echo $s32 $t32;
+set wrapped = lib.call_u8(\"sub_u8\", 1, 2);
+echo $wrapped;
+set ft = lib.call_f32(\"addf32\", 1.5, 0.25);
+echo $ft;
+set even = lib.call_bool(\"is_even\", 4);
+echo $even;
+lib.call_void(\"touch\", 7);
+lib.close();
+"
+    ))
+    .unwrap();
+    assert_eq!(
+        calls,
+        vec!["echo 5 int32", "echo 255", "echo 1.75", "echo true"]
+    );
+
+    let _ = std::fs::remove_file(&library_path);
+}
+
+#[test]
+fn http_read_request_reads_body_by_content_length() {
+    use std::io::{Read, Write};
+
+    let program = parse(
+        "fn handle [client] {
+    set req = http::read_request($client);
+    if [ req.is_some() ] {
+        set r = req.unwrap();
+        set body = $r[\"body\"];
+        set method = $r[\"method\"];
+        echo $method $body;
+        client.write(http::response(200, \"got:\" + $body));
+    }
+    client.close();
+}
+set server = net::listen(\"127.0.0.1:0\");
+set addr = server.local_addr();
+echo $addr;
+server.serve(\"handle\", 1);
+server.close();
+",
+    )
+    .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut runner = ChannelRunner { tx };
+        execute(&program, &mut runner).map_err(|e| e.to_string())
+    });
+
+    let addr = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    stream
+        .write_all(b"POST /submit HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    stream.write_all(b"hello world").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.ends_with("got:hello world"), "{response}");
+
+    let logged = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(logged, "POST hello world");
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn connection_try_read_returns_none_until_data_arrives() {
+    use std::io::Write;
+
+    let program = parse(
+        "set server = net::listen(\"127.0.0.1:0\");
+set addr = server.local_addr();
+echo $addr;
+set client = server.accept();
+set done = false;
+set text = \"\";
+while [ ! $done ] {
+    set chunk = client.try_read();
+    if [ chunk.is_some() ] {
+        set part = chunk.unwrap();
+        if [ len($part) > 0 ] {
+            set text = $text + $part;
+            set done = true;
+        }
+    }
+}
+echo $text;
+client.close();
+server.close();
+",
+    )
+    .unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut runner = ChannelRunner { tx };
+        execute(&program, &mut runner).map_err(|e| e.to_string())
+    });
+
+    let addr = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    stream.write_all(b"late").unwrap();
+
+    let received = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(received, "late");
+    drop(stream);
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn http_request_times_out_when_server_is_silent() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        drop(stream);
+    });
+
+    let started = std::time::Instant::now();
+    let calls = run_program(&format!(
+        "set r = http::request(\"GET\", \"http://{addr}/\", None, None, 100);
+if [ r.is_err() ] {{ echo timed-out; }}
+"
+    ))
+    .unwrap();
+    assert_eq!(calls, vec!["echo timed-out"]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "timeout did not fire: {:?}",
+        started.elapsed()
+    );
 
     server.join().unwrap();
 }

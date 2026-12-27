@@ -1,6 +1,10 @@
+use std::time::Duration;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::timeout;
 
+use super::net::ConnectionHandle;
 use super::runtime::block_on;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,25 @@ pub fn parse_request(text: &str) -> Result<ParsedRequest, String> {
         headers: parse_headers(&lines.collect::<Vec<_>>()),
         body: body.to_string(),
     })
+}
+
+/// Reads a whole HTTP request from a connection: headers, then a `Content-Length` body.
+/// Returns `None` when the peer closes the connection before sending headers.
+pub fn read_request(connection: &mut ConnectionHandle) -> Result<Option<ParsedRequest>, String> {
+    let Some(head) = connection.read_until("\r\n\r\n")? else {
+        return Ok(None);
+    };
+    let mut request = parse_request(&head)?;
+    let length = request
+        .headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if length > 0 {
+        request.body = connection.read_exact(length)?;
+    }
+    Ok(Some(request))
 }
 
 /// Parses an HTTP response: status code, headers (names lowercased) and body
@@ -176,7 +199,7 @@ pub fn fetch_all(urls: Vec<String>) -> Vec<Result<String, String>> {
     })
 }
 
-async fn http_request(
+async fn run_request(
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -212,17 +235,35 @@ async fn http_request(
     parse_response(&String::from_utf8_lossy(&response))
 }
 
-/// `http::request(method, url[, headers, body])` — a complete HTTP round-trip
+async fn http_request(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<ClientResponse, String> {
+    let exchange = run_request(method, url, headers, body);
+    match timeout_ms {
+        Some(ms) => timeout(Duration::from_millis(ms), exchange)
+            .await
+            .map_err(|_| format!("request timed out after {ms} ms"))?,
+        None => exchange.await,
+    }
+}
+
+/// `http::request(method, url[, headers, body, timeout_ms])` — a complete HTTP round-trip
 pub fn request(
     method: &str,
     url: &str,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    timeout_ms: Option<u64>,
 ) -> Result<ClientResponse, String> {
     block_on(http_request(
         method.to_string(),
         url.to_string(),
         headers,
         body,
+        timeout_ms,
     ))
 }

@@ -6,10 +6,88 @@ use std::rc::Rc;
 use super::stdlib::native::LibraryHandle;
 use super::stdlib::net::{ConnectionHandle, ListenerHandle};
 
+/// Fixed-width integer kinds: the explicit-width typing used at FFI boundaries
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntKind {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            IntKind::I8 => "int8",
+            IntKind::I16 => "int16",
+            IntKind::I32 => "int32",
+            IntKind::I64 => "int64",
+            IntKind::U8 => "uint8",
+            IntKind::U16 => "uint16",
+            IntKind::U32 => "uint32",
+            IntKind::U64 => "uint64",
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            IntKind::I8 | IntKind::U8 => 8,
+            IntKind::I16 | IntKind::U16 => 16,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 => 64,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(
+            self,
+            IntKind::I8 | IntKind::I16 | IntKind::I32 | IntKind::I64
+        )
+    }
+
+    /// Truncates `value` to the width, keeping two's complement bit patterns
+    pub fn wrap(self, value: i128) -> i128 {
+        let bits = self.bits();
+        let modulus = 1i128 << bits;
+        let masked = value.rem_euclid(modulus);
+        if self.signed() && masked >= modulus / 2 {
+            masked - modulus
+        } else {
+            masked
+        }
+    }
+
+    /// Result kind of an arithmetic operation on two integer kinds
+    pub fn promote(a: IntKind, b: IntKind) -> IntKind {
+        if a == b {
+            return a;
+        }
+        if a.bits() == b.bits() {
+            if a.signed() == b.signed() {
+                return a;
+            }
+            return match a.bits() {
+                8 => IntKind::I16,
+                16 => IntKind::I32,
+                _ => IntKind::I64,
+            };
+        }
+        if a.bits() > b.bits() { a } else { b }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
     Float(f64),
+    /// Integer with an explicit fixed width, produced by `int8(…)`, `uint32(…)`, FFI calls…
+    TypedInt(i128, IntKind),
+    /// Single-precision float, produced by `float32(…)` or FFI calls
+    Float32(f32),
     Str(String),
     Bool(bool),
     Null,
@@ -54,6 +132,20 @@ impl PartialEq for Value {
             (Value::Float(a), Value::Float(b)) => a == b,
             (Value::Int(a), Value::Float(b)) => *a as f64 == *b,
             (Value::Float(a), Value::Int(b)) => *a == *b as f64,
+            (Value::Int(a), Value::Float32(b)) => *a as f64 == *b as f64,
+            (Value::Float32(a), Value::Int(b)) => *a as f64 == *b as f64,
+            (Value::Float(a), Value::Float32(b)) => *a == *b as f64,
+            (Value::Float32(a), Value::Float(b)) => *a as f64 == *b,
+            (Value::Float32(a), Value::Float32(b)) => a == b,
+            (Value::TypedInt(a, _), Value::TypedInt(b, _)) => a == b,
+            (Value::Int(a), Value::TypedInt(b, _)) | (Value::TypedInt(b, _), Value::Int(a)) => {
+                *a as i128 == *b
+            }
+            (Value::TypedInt(a, _), Value::Float(b)) | (Value::Float(b), Value::TypedInt(a, _)) => {
+                *a as f64 == *b
+            }
+            (Value::TypedInt(a, _), Value::Float32(b))
+            | (Value::Float32(b), Value::TypedInt(a, _)) => *a as f64 == *b as f64,
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Null, Value::Null) => true,
@@ -82,11 +174,21 @@ fn format_items(items: &[Value]) -> String {
     format!("[{}]", parts.join(", "))
 }
 
+fn format_float(f: f64) -> String {
+    if f.is_finite() && f.fract() == 0.0 {
+        format!("{f:.1}")
+    } else {
+        f.to_string()
+    }
+}
+
 impl Value {
     pub fn truthy(&self) -> bool {
         match self {
             Value::Int(n) => *n != 0,
             Value::Float(f) => *f != 0.0,
+            Value::TypedInt(n, _) => *n != 0,
+            Value::Float32(f) => *f != 0.0,
             Value::Str(s) => !s.is_empty(),
             Value::Bool(b) => *b,
             Value::Null => false,
@@ -105,13 +207,9 @@ impl Value {
     pub fn to_text(&self) -> String {
         match self {
             Value::Int(n) => n.to_string(),
-            Value::Float(f) => {
-                if f.is_finite() && f.fract() == 0.0 {
-                    format!("{f:.1}")
-                } else {
-                    f.to_string()
-                }
-            }
+            Value::Float(f) => format_float(*f),
+            Value::Float32(f) => format_float(*f as f64),
+            Value::TypedInt(n, _) => n.to_string(),
             Value::Str(s) => s.clone(),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".into(),
@@ -146,6 +244,8 @@ impl Value {
         match self {
             Value::Int(_) => "int",
             Value::Float(_) => "float",
+            Value::TypedInt(_, kind) => kind.name(),
+            Value::Float32(_) => "float32",
             Value::Str(_) => "string",
             Value::Bool(_) => "bool",
             Value::Null => "null",

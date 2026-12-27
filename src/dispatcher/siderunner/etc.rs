@@ -132,3 +132,35 @@ pub fn split_args(line: &str) -> Result<Vec<String>, String> {
     }
     Ok(args)
 }
+
+/// Runs a task from scripts/main.toml and returns its exit code.
+/// A `.side` task runs in a nested interpreter; a binary task is spawned directly.
+pub fn run_named_task(name: &str, extra_args: &[String]) -> Result<i32, String> {
+    let project = AppConfig::load_project()?;
+    let write_on = project
+        .settings
+        .write_on
+        .unwrap_or_else(|| CONFIG.lock().unwrap().settings.write_on);
+    let entry = project
+        .scripts
+        .get(name)
+        .ok_or_else(|| format!("task `{name}` not found in scripts/main.toml"))?;
+    let mut args = entry.args.clone().unwrap_or_default();
+    args.extend(extra_args.iter().cloned());
+    match (&entry.bin, &entry.file) {
+        (Some(bin), _) => {
+            let status = Command::new(bin)
+                .args(&args)
+                .status()
+                .map_err(|e| format!("failed to start `{bin}`: {e}"))?;
+            Ok(status.code().unwrap_or(-1))
+        }
+        (None, Some(file)) => {
+            let path = resolve_script_path(file).map_err(|e| e.to_string())?;
+            run_script_file(&path.to_string_lossy(), false, Some(write_on), &args)
+                .map(|()| 0)
+                .map_err(|e| e.to_string())
+        }
+        _ => Err(format!("task `{name}` has neither bin nor file")),
+    }
+}

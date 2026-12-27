@@ -1,3 +1,7 @@
+use crate::dispatcher::CONSOLE;
+use rich_rust::markup::escape;
+
+use super::super::value::IntKind;
 use super::*;
 
 impl Interpreter<'_> {
@@ -23,10 +27,10 @@ impl Interpreter<'_> {
                             text.chars().map(|c| Value::Str(c.to_string())).collect()
                         }
                         other => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!("cannot extend vec with {}", other.type_name()),
-                            });
+                                format!("cannot extend vec with {}", other.type_name()),
+                            ));
                         }
                     };
                     items.borrow_mut().extend(extra);
@@ -35,17 +39,14 @@ impl Interpreter<'_> {
                 "insert" => {
                     check_arity(method, &args, 2, 2, line)?;
                     let Value::Int(at) = args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`insert` expects an int index".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`insert` expects an int index"));
                     };
                     let len = items.borrow().len() as i64;
                     if at < 0 || at > len {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("insert index {at} out of range (length {len})"),
-                        });
+                            format!("insert index {at} out of range (length {len})"),
+                        ));
                     }
                     items.borrow_mut().insert(at as usize, args[1].clone());
                     Ok(Value::Null)
@@ -54,10 +55,7 @@ impl Interpreter<'_> {
                     check_arity(method, &args, 0, 1, line)?;
                     let mut items = items.borrow_mut();
                     if items.is_empty() {
-                        return Err(RuntimeError {
-                            line,
-                            message: "pop from empty vec".into(),
-                        });
+                        return Err(RuntimeError::new(line, "pop from empty vec"));
                     }
                     let index = match args.first() {
                         None => items.len() as i64 - 1,
@@ -65,13 +63,10 @@ impl Interpreter<'_> {
                             normalize_index(*index, items.len(), line)? as i64
                         }
                         Some(other) => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!(
-                                    "pop index must be int, got {}",
-                                    other.type_name()
-                                ),
-                            });
+                                format!("pop index must be int, got {}", other.type_name()),
+                            ));
                         }
                     };
                     Ok(items.remove(index as usize))
@@ -83,10 +78,10 @@ impl Interpreter<'_> {
                         items.remove(position);
                         Ok(Value::Null)
                     } else {
-                        Err(RuntimeError {
+                        Err(RuntimeError::new(
                             line,
-                            message: format!("value {} not found in vec", args[0].to_text()),
-                        })
+                            format!("value {} not found in vec", args[0].to_text()),
+                        ))
                     }
                 }
                 "index" => {
@@ -96,9 +91,11 @@ impl Interpreter<'_> {
                         .iter()
                         .position(|item| *item == args[0])
                         .map(|index| Value::Int(index as i64))
-                        .ok_or_else(|| RuntimeError {
-                            line,
-                            message: format!("value {} not found in vec", args[0].to_text()),
+                        .ok_or_else(|| {
+                            RuntimeError::new(
+                                line,
+                                format!("value {} not found in vec", args[0].to_text()),
+                            )
                         })
                 }
                 "clear" => {
@@ -118,16 +115,13 @@ impl Interpreter<'_> {
                 "repeat" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Int(count) = args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`repeat` expects an int count".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`repeat` expects an int count"));
                     };
                     if count < 0 {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("repeat count must not be negative: {count}"),
-                        });
+                            format!("repeat count must not be negative: {count}"),
+                        ));
                     }
                     let base = items.borrow().clone();
                     let mut out = Vec::with_capacity(base.len() * count as usize);
@@ -168,13 +162,10 @@ impl Interpreter<'_> {
                 "get" => {
                     check_arity(method, &args, 1, 2, line)?;
                     let Value::Str(key) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
-                                "dict keys must be strings, got {}",
-                                args[0].type_name()
-                            ),
-                        });
+                            format!("dict keys must be strings, got {}", args[0].type_name()),
+                        ));
                     };
                     Ok(map
                         .borrow()
@@ -185,31 +176,24 @@ impl Interpreter<'_> {
                 "contains" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(key) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
-                                "dict keys must be strings, got {}",
-                                args[0].type_name()
-                            ),
-                        });
+                            format!("dict keys must be strings, got {}", args[0].type_name()),
+                        ));
                     };
                     Ok(Value::Bool(map.borrow().contains_key(key)))
                 }
                 "pop" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(key) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
-                                "dict keys must be strings, got {}",
-                                args[0].type_name()
-                            ),
-                        });
+                            format!("dict keys must be strings, got {}", args[0].type_name()),
+                        ));
                     };
-                    map.borrow_mut().remove(key).ok_or_else(|| RuntimeError {
-                        line,
-                        message: format!("key `{key}` not found"),
-                    })
+                    map.borrow_mut()
+                        .remove(key)
+                        .ok_or_else(|| RuntimeError::new(line, format!("key `{key}` not found")))
                 }
                 "clear" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -243,13 +227,13 @@ impl Interpreter<'_> {
                             .map(|s| Value::Str(s.to_string()))
                             .collect(),
                         Some(other) => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!(
+                                format!(
                                     "split separator must be a string, got {}",
                                     other.type_name()
                                 ),
-                            });
+                            ));
                         }
                     };
                     Ok(Value::List(Rc::new(RefCell::new(parts))))
@@ -257,50 +241,35 @@ impl Interpreter<'_> {
                 "replace" => {
                     check_arity(method, &args, 2, 2, line)?;
                     let (Value::Str(from), Value::Str(to)) = (&args[0], &args[1]) else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`replace` expects two strings".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`replace` expects two strings"));
                     };
                     Ok(Value::Str(text.replace(from.as_str(), to.as_str())))
                 }
                 "contains" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(needle) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`contains` expects a string".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`contains` expects a string"));
                     };
                     Ok(Value::Bool(text.contains(needle.as_str())))
                 }
                 "starts_with" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(prefix) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`starts_with` expects a string".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`starts_with` expects a string"));
                     };
                     Ok(Value::Bool(text.starts_with(prefix.as_str())))
                 }
                 "ends_with" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(suffix) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`ends_with` expects a string".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`ends_with` expects a string"));
                     };
                     Ok(Value::Bool(text.ends_with(suffix.as_str())))
                 }
                 "find" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(needle) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: "`find` expects a string".into(),
-                        });
+                        return Err(RuntimeError::new(line, "`find` expects a string"));
                     };
                     let position = text
                         .find(needle.as_str())
@@ -323,10 +292,10 @@ impl Interpreter<'_> {
                     check_arity(method, &args, 0, 0, line)?;
                     match &*result {
                         StdResult::Ok(value) => Ok(value.clone()),
-                        StdResult::Err(error) => Err(RuntimeError {
+                        StdResult::Err(error) => Err(RuntimeError::new(
                             line,
-                            message: format!("unwrap on Err({})", error.to_text()),
-                        }),
+                            format!("unwrap on Err({})", error.to_text()),
+                        )),
                     }
                 }
                 "unwrap_or" => {
@@ -363,10 +332,10 @@ impl Interpreter<'_> {
                 }
                 "unwrap" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    option.as_ref().clone().ok_or_else(|| RuntimeError {
-                        line,
-                        message: "unwrap on None".into(),
-                    })
+                    option
+                        .as_ref()
+                        .clone()
+                        .ok_or_else(|| RuntimeError::new(line, "unwrap on None"))
                 }
                 "unwrap_or" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -378,40 +347,31 @@ impl Interpreter<'_> {
                 "write" => {
                     check_arity(method, &args, 1, 2, line)?;
                     let Value::Str(text) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("write expects a string, got {}", args[0].type_name()),
-                        });
+                            format!("write expects a string, got {}", args[0].type_name()),
+                        ));
                     };
                     if let Some(encoding) = args.get(1) {
                         let Value::Str(encoding) = encoding else {
-                            return Err(RuntimeError {
-                                line,
-                                message: "encoding must be a string".into(),
-                            });
+                            return Err(RuntimeError::new(line, "encoding must be a string"));
                         };
                         if !is_utf8_name(encoding) {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!("unsupported encoding `{encoding}` (only UTF-8)"),
-                            });
+                                format!("unsupported encoding `{encoding}` (only UTF-8)"),
+                            ));
                         }
                     }
                     let mut handle = handle.borrow_mut();
                     if handle.closed {
-                        return Err(RuntimeError {
-                            line,
-                            message: "file is closed".into(),
-                        });
+                        return Err(RuntimeError::new(line, "file is closed"));
                     }
                     if handle.mode == FileMode::Read {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
-                                "file `{}` is opened read-only",
-                                handle.path.display()
-                            ),
-                        });
+                            format!("file `{}` is opened read-only", handle.path.display()),
+                        ));
                     }
                     let append = handle.mode == FileMode::Append || handle.started;
                     let mut options = OpenOptions::new();
@@ -421,13 +381,17 @@ impl Interpreter<'_> {
                     } else {
                         options.truncate(true);
                     }
-                    let mut file = options.open(&handle.path).map_err(|e| RuntimeError {
-                        line,
-                        message: format!("cannot open `{}`: {e}", handle.path.display()),
+                    let mut file = options.open(&handle.path).map_err(|e| {
+                        RuntimeError::new(
+                            line,
+                            format!("cannot open `{}`: {e}", handle.path.display()),
+                        )
                     })?;
-                    file.write_all(text.as_bytes()).map_err(|e| RuntimeError {
-                        line,
-                        message: format!("cannot write `{}`: {e}", handle.path.display()),
+                    file.write_all(text.as_bytes()).map_err(|e| {
+                        RuntimeError::new(
+                            line,
+                            format!("cannot write `{}`: {e}", handle.path.display()),
+                        )
                     })?;
                     handle.started = true;
                     Ok(Value::Null)
@@ -436,14 +400,13 @@ impl Interpreter<'_> {
                     check_arity(method, &args, 0, 0, line)?;
                     let handle = handle.borrow();
                     if handle.closed {
-                        return Err(RuntimeError {
-                            line,
-                            message: "file is closed".into(),
-                        });
+                        return Err(RuntimeError::new(line, "file is closed"));
                     }
-                    let text = fs::read_to_string(&handle.path).map_err(|e| RuntimeError {
-                        line,
-                        message: format!("cannot read `{}`: {e}", handle.path.display()),
+                    let text = fs::read_to_string(&handle.path).map_err(|e| {
+                        RuntimeError::new(
+                            line,
+                            format!("cannot read `{}`: {e}", handle.path.display()),
+                        )
                     })?;
                     Ok(Value::Str(text))
                 }
@@ -460,30 +423,30 @@ impl Interpreter<'_> {
                     let connection = listener
                         .borrow()
                         .accept()
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Connection(Rc::new(RefCell::new(connection))))
                 }
                 "accept_timeout" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Int(timeout_ms) = args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "accept_timeout expects a timeout in milliseconds, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     if timeout_ms < 0 {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("accept_timeout must not be negative: {timeout_ms}"),
-                        });
+                            format!("accept_timeout must not be negative: {timeout_ms}"),
+                        ));
                     }
                     let connection = listener
                         .borrow()
                         .accept_timeout(timeout_ms as u64)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Option(Rc::new(connection.map(|connection| {
                         Value::Connection(Rc::new(RefCell::new(connection)))
                     }))))
@@ -500,32 +463,29 @@ impl Interpreter<'_> {
                 "serve" => {
                     check_arity(method, &args, 1, 2, line)?;
                     let Value::Str(handler_name) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "serve expects a handler function name, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     let handler_name = handler_name.clone();
                     let limit = match args.get(1) {
                         None => 0u64,
                         Some(Value::Int(limit)) if *limit >= 0 => *limit as u64,
                         Some(Value::Int(limit)) => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!("serve limit must not be negative: {limit}"),
-                            });
+                                format!("serve limit must not be negative: {limit}"),
+                            ));
                         }
                         Some(other) => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!(
-                                    "serve limit must be an int, got {}",
-                                    other.type_name()
-                                ),
-                            });
+                                format!("serve limit must be an int, got {}", other.type_name()),
+                            ));
                         }
                     };
                     let mut served = 0u64;
@@ -537,10 +497,20 @@ impl Interpreter<'_> {
                             let listener = listener.borrow();
                             listener
                                 .accept()
-                                .map_err(|message| RuntimeError { line, message })?
+                                .map_err(|message| RuntimeError::new(line, message))?
                         };
                         let value = Value::Connection(Rc::new(RefCell::new(connection)));
-                        self.call_function(line, &handler_name, vec![value])?;
+                        if let Err(error) =
+                            self.call_function(line, &handler_name, vec![value.clone()])
+                        {
+                            CONSOLE.print(&format!(
+                                "[red]\\[SERVE][/] handler `{handler_name}` failed: {}",
+                                escape(&error.to_string())
+                            ));
+                            if let Value::Connection(connection) = &value {
+                                connection.borrow_mut().close();
+                            }
+                        }
                         served += 1;
                     }
                     Ok(Value::Null)
@@ -553,24 +523,24 @@ impl Interpreter<'_> {
                     let text = connection
                         .borrow_mut()
                         .read()
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Str(text))
                 }
                 "read_until" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(marker) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "read_until expects a string marker, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     let text = connection
                         .borrow_mut()
                         .read_until(marker)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Option(Rc::new(text.map(Value::Str))))
                 }
                 "read_line" => {
@@ -578,7 +548,7 @@ impl Interpreter<'_> {
                     let text = connection
                         .borrow_mut()
                         .read_line()
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Option(Rc::new(text.map(Value::Str))))
                 }
                 "read_to_end" => {
@@ -586,39 +556,70 @@ impl Interpreter<'_> {
                     let text = connection
                         .borrow_mut()
                         .read_to_end()
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Str(text))
+                }
+                "read_exact" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let Value::Int(len) = args[0] else {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "read_exact expects a byte count, got {}",
+                                args[0].type_name()
+                            ),
+                        ));
+                    };
+                    if len < 0 {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!("read_exact length must not be negative: {len}"),
+                        ));
+                    }
+                    let text = connection
+                        .borrow_mut()
+                        .read_exact(len as usize)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Str(text))
+                }
+                "try_read" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let text = connection
+                        .borrow_mut()
+                        .try_read()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Option(Rc::new(text.map(Value::Str))))
                 }
                 "write" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(text) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("write expects a string, got {}", args[0].type_name()),
-                        });
+                            format!("write expects a string, got {}", args[0].type_name()),
+                        ));
                     };
                     connection
                         .borrow_mut()
                         .write(text)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Null)
                 }
                 "set_timeout" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Int(timeout_ms) = args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "set_timeout expects milliseconds as int, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     if timeout_ms < 0 {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!("set_timeout must not be negative: {timeout_ms}"),
-                        });
+                            format!("set_timeout must not be negative: {timeout_ms}"),
+                        ));
                     }
                     connection.borrow_mut().set_timeout(timeout_ms as u64);
                     Ok(Value::Null)
@@ -642,56 +643,104 @@ impl Interpreter<'_> {
                 "has" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(name) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "has expects a symbol name string, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     Ok(Value::Bool(library.borrow().has(name)))
                 }
                 "call" => {
                     check_arity(method, &args, 1, 7, line)?;
-                    let Value::Str(name) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: format!(
-                                "call expects a symbol name string, got {}",
-                                args[0].type_name()
-                            ),
-                        });
-                    };
-                    let mut int_args = Vec::with_capacity(args.len() - 1);
-                    for arg in &args[1..] {
-                        let Value::Int(value) = arg else {
-                            return Err(RuntimeError {
-                                line,
-                                message: format!(
-                                    "call accepts int arguments, got {} (use call_float or call_text)",
-                                    arg.type_name()
-                                ),
-                            });
-                        };
-                        int_args.push(*value);
-                    }
+                    let name = ffi_symbol_name(method, &args, line)?;
+                    let int_args = ffi_int_args(method, &args, line)?;
                     let result = library
                         .borrow()
                         .call_int(name, &int_args)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Int(result))
+                }
+                "call_i8" | "call_i16" | "call_i32" | "call_i64" | "call_u8" | "call_u16"
+                | "call_u32" | "call_u64" => {
+                    check_arity(method, &args, 1, 7, line)?;
+                    let name = ffi_symbol_name(method, &args, line)?;
+                    let kind = match method {
+                        "call_i8" => IntKind::I8,
+                        "call_i16" => IntKind::I16,
+                        "call_i32" => IntKind::I32,
+                        "call_i64" => IntKind::I64,
+                        "call_u8" => IntKind::U8,
+                        "call_u16" => IntKind::U16,
+                        "call_u32" => IntKind::U32,
+                        _ => IntKind::U64,
+                    };
+                    let int_args = ffi_int_args(method, &args, line)?;
+                    let result = library
+                        .borrow()
+                        .call_kind(name, &int_args, kind)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::TypedInt(result, kind))
+                }
+                "call_f32" => {
+                    check_arity(method, &args, 1, 7, line)?;
+                    let name = ffi_symbol_name(method, &args, line)?;
+                    let mut float_args = Vec::with_capacity(args.len() - 1);
+                    for arg in &args[1..] {
+                        match arg {
+                            Value::Float32(value) => float_args.push(*value),
+                            Value::Float(value) => float_args.push(*value as f32),
+                            Value::Int(value) => float_args.push(*value as f32),
+                            Value::TypedInt(value, _) => float_args.push(*value as f32),
+                            other => {
+                                return Err(RuntimeError::new(
+                                    line,
+                                    format!(
+                                        "call_f32 accepts float arguments, got {}",
+                                        other.type_name()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    let result = library
+                        .borrow()
+                        .call_f32(name, &float_args)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Float32(result))
+                }
+                "call_bool" => {
+                    check_arity(method, &args, 1, 7, line)?;
+                    let name = ffi_symbol_name(method, &args, line)?;
+                    let int_args = ffi_int_args(method, &args, line)?;
+                    let result = library
+                        .borrow()
+                        .call_bool(name, &int_args)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Bool(result))
+                }
+                "call_void" => {
+                    check_arity(method, &args, 1, 7, line)?;
+                    let name = ffi_symbol_name(method, &args, line)?;
+                    let int_args = ffi_int_args(method, &args, line)?;
+                    library
+                        .borrow()
+                        .call_void(name, &int_args)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Null)
                 }
                 "call_float" => {
                     check_arity(method, &args, 1, 7, line)?;
                     let Value::Str(name) = &args[0] else {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "call_float expects a symbol name string, got {}",
                                 args[0].type_name()
                             ),
-                        });
+                        ));
                     };
                     let mut float_args = Vec::with_capacity(args.len() - 1);
                     for arg in &args[1..] {
@@ -699,50 +748,42 @@ impl Interpreter<'_> {
                             Value::Float(value) => float_args.push(*value),
                             Value::Int(value) => float_args.push(*value as f64),
                             other => {
-                                return Err(RuntimeError {
+                                return Err(RuntimeError::new(
                                     line,
-                                    message: format!(
+                                    format!(
                                         "call_float accepts float arguments, got {}",
                                         other.type_name()
                                     ),
-                                });
+                                ));
                             }
                         }
                     }
                     let result = library
                         .borrow()
                         .call_float(name, &float_args)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Float(result))
                 }
                 "call_text" => {
                     check_arity(method, &args, 1, 7, line)?;
-                    let Value::Str(name) = &args[0] else {
-                        return Err(RuntimeError {
-                            line,
-                            message: format!(
-                                "call_text expects a symbol name string, got {}",
-                                args[0].type_name()
-                            ),
-                        });
-                    };
+                    let name = ffi_symbol_name(method, &args, line)?;
                     let mut text_args = Vec::with_capacity(args.len() - 1);
                     for arg in &args[1..] {
                         let Value::Str(text) = arg else {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!(
+                                format!(
                                     "call_text accepts string arguments, got {}",
                                     arg.type_name()
                                 ),
-                            });
+                            ));
                         };
                         text_args.push(text.as_str());
                     }
                     let result = library
                         .borrow()
                         .call_text(name, &text_args)
-                        .map_err(|message| RuntimeError { line, message })?;
+                        .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Str(result))
                 }
                 "close" => {
@@ -755,28 +796,28 @@ impl Interpreter<'_> {
             Value::Process(child) => match method {
                 "wait" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    let status = child.borrow_mut().wait().map_err(|e| RuntimeError {
-                        line,
-                        message: format!("wait failed: {e}"),
-                    })?;
+                    let status = child
+                        .borrow_mut()
+                        .wait()
+                        .map_err(|e| RuntimeError::new(line, format!("wait failed: {e}")))?;
                     Ok(Value::Int(status.code().unwrap_or(-1) as i64))
                 }
                 "try_wait" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    let status = child.borrow_mut().try_wait().map_err(|e| RuntimeError {
-                        line,
-                        message: format!("try_wait failed: {e}"),
-                    })?;
+                    let status = child
+                        .borrow_mut()
+                        .try_wait()
+                        .map_err(|e| RuntimeError::new(line, format!("try_wait failed: {e}")))?;
                     Ok(Value::Option(Rc::new(status.map(|status| {
                         Value::Int(status.code().unwrap_or(-1) as i64)
                     }))))
                 }
                 "kill" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    child.borrow_mut().kill().map_err(|e| RuntimeError {
-                        line,
-                        message: format!("kill failed: {e}"),
-                    })?;
+                    child
+                        .borrow_mut()
+                        .kill()
+                        .map_err(|e| RuntimeError::new(line, format!("kill failed: {e}")))?;
                     Ok(Value::Null)
                 }
                 "pid" | "id" => {
@@ -788,4 +829,41 @@ impl Interpreter<'_> {
             other => Err(no_method(method, other.type_name(), line)),
         }
     }
+}
+
+fn ffi_symbol_name<'a>(
+    method: &str,
+    args: &'a [Value],
+    line: usize,
+) -> Result<&'a str, RuntimeError> {
+    match &args[0] {
+        Value::Str(name) => Ok(name.as_str()),
+        other => Err(RuntimeError::new(
+            line,
+            format!(
+                "{method} expects a symbol name string, got {}",
+                other.type_name()
+            ),
+        )),
+    }
+}
+
+fn ffi_int_args(method: &str, args: &[Value], line: usize) -> Result<Vec<i64>, RuntimeError> {
+    let mut out = Vec::with_capacity(args.len().saturating_sub(1));
+    for arg in &args[1..] {
+        match arg {
+            Value::Int(value) => out.push(*value),
+            Value::TypedInt(value, _) => out.push(*value as i64),
+            other => {
+                return Err(RuntimeError::new(
+                    line,
+                    format!(
+                        "{method} accepts int arguments, got {} (use call_float, call_f32 or call_text)",
+                        other.type_name()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
 }

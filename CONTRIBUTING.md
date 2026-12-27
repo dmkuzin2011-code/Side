@@ -26,6 +26,7 @@ cargo test interpreter     # only interpreter tests
 cargo build                # debug binaries: side and pack
 cargo build --release      # release binaries (LTO, stripped)
 cargo clippy               # lints
+cargo bench                # interpreter benchmarks (release profile)
 ```
 
 Run a script locally:

@@ -442,9 +442,7 @@ impl Parser {
                     return is_ident(name);
                 }
                 if let [Part::Var(_), Part::Text(tail)] = word.parts.as_slice() {
-                    return tail
-                        .strip_prefix('.')
-                        .is_some_and(is_ident);
+                    return tail.strip_prefix('.').is_some_and(is_ident);
                 }
                 false
             }
@@ -584,7 +582,11 @@ impl Parser {
     fn parse_while(&mut self, line: usize) -> Result<Stmt, ParseError> {
         let (condition, body) = self.parse_condition_block()?;
         self.expect_close_brace("while", line)?;
-        Ok(Stmt::While { line, condition, body })
+        Ok(Stmt::While {
+            line,
+            condition,
+            body,
+        })
     }
 
     fn parse_for(&mut self, line: usize) -> Result<Stmt, ParseError> {
@@ -813,7 +815,10 @@ impl Parser {
                             let default = self.parse_expr()?;
                             (name.to_string(), Some(default))
                         }
-                        Some((name, rest)) => (name.to_string(), Some(parse_expr_snippet(rest.trim(), line)?)),
+                        Some((name, rest)) => (
+                            name.to_string(),
+                            Some(parse_expr_snippet(rest.trim(), line)?),
+                        ),
                         None => (text, None),
                     };
                     if !is_ident(&name) {

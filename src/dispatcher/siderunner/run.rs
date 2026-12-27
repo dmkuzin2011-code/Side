@@ -16,5 +16,12 @@ pub fn run_script_file(
     let base_dir = Path::new(path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
-    run_script(&content, base_dir, dry_run, write_on, extra_args)
+    run_script(
+        &content,
+        base_dir,
+        Some(path),
+        dry_run,
+        write_on,
+        extra_args,
+    )
 }

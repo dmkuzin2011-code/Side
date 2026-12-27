@@ -3,6 +3,8 @@ use std::os::raw::c_char;
 
 use libloading::Library;
 
+use super::super::value::IntKind;
+
 /// Handle to a dynamically loaded native library (`.dll`, `.so`, `.dylib`)
 #[derive(Debug)]
 pub struct LibraryHandle {
@@ -133,6 +135,96 @@ impl LibraryHandle {
     pub fn call_float(&self, name: &str, args: &[f64]) -> Result<f64, String> {
         let library = self.library()?;
         call_by_arity!(library, name, args, f64, f64, |value: &f64| *value)
+    }
+
+    /// Calls a C function taking up to 6 `float` arguments and returning `float`
+    pub fn call_f32(&self, name: &str, args: &[f32]) -> Result<f32, String> {
+        let library = self.library()?;
+        call_by_arity!(library, name, args, f32, f32, |value: &f32| *value)
+    }
+
+    /// Calls a C function with `int64` argument slots and a typed integer result
+    pub fn call_kind(&self, name: &str, args: &[i64], kind: IntKind) -> Result<i128, String> {
+        let library = self.library()?;
+        let value: i128 = match kind {
+            IntKind::I8 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                i8,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::I16 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                i16,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::I32 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                i32,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::I64 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                i64,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::U8 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                u8,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::U16 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                u16,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::U32 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                u32,
+                i64,
+                |value: &i64| *value
+            )?),
+            IntKind::U64 => i128::from(call_by_arity!(
+                library,
+                name,
+                args,
+                u64,
+                i64,
+                |value: &i64| *value
+            )?),
+        };
+        Ok(kind.wrap(value))
+    }
+
+    /// Calls a C function returning `_Bool`
+    pub fn call_bool(&self, name: &str, args: &[i64]) -> Result<bool, String> {
+        let library = self.library()?;
+        call_by_arity!(library, name, args, bool, i64, |value: &i64| *value)
+    }
+
+    /// Calls a C function returning `void`
+    pub fn call_void(&self, name: &str, args: &[i64]) -> Result<(), String> {
+        let library = self.library()?;
+        call_by_arity!(library, name, args, (), i64, |value: &i64| *value)
     }
 
     /// Calls a C function taking up to 6 C strings and returning a C string

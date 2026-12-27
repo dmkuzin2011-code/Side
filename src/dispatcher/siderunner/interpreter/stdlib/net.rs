@@ -189,6 +189,41 @@ impl ConnectionHandle {
         Ok(decode(&std::mem::take(&mut self.buffered)))
     }
 
+    /// Reads exactly `len` bytes as UTF-8 text, using already buffered bytes first
+    pub fn read_exact(&mut self, len: usize) -> Result<String, String> {
+        self.stream_mut()?;
+        while self.buffered.len() < len {
+            if !self.fill()? {
+                return Err(format!(
+                    "connection closed after {} of {len} bytes",
+                    self.buffered.len()
+                ));
+            }
+        }
+        let tail = self.buffered.split_off(len);
+        let taken = std::mem::replace(&mut self.buffered, tail);
+        Ok(decode(&taken))
+    }
+
+    /// Non-blocking read: `None` when no data is available yet,
+    /// `Some("")` on EOF, otherwise the available bytes as text
+    pub fn try_read(&mut self) -> Result<Option<String>, String> {
+        if !self.buffered.is_empty() {
+            return Ok(Some(decode(&std::mem::take(&mut self.buffered))));
+        }
+        let stream = self.stream_mut()?;
+        let mut buffer = vec![0u8; 8192];
+        match stream.try_read(&mut buffer) {
+            Ok(0) => Ok(Some(String::new())),
+            Ok(read) => {
+                buffer.truncate(read);
+                Ok(Some(decode(&buffer)))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(format!("read: {error}")),
+        }
+    }
+
     pub fn write(&mut self, text: &str) -> Result<(), String> {
         let timeout_ms = self.timeout_ms;
         let stream = self.stream_mut()?;

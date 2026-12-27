@@ -6,17 +6,20 @@
 
 fn handle [client] {
     client.set_timeout(5000);
-    set request = client.read_until("\r\n\r\n");
+    set request = http::read_request($client);
     if [ request.is_some() ] {
-        set req = http::parse_request(request.unwrap());
+        set req = request.unwrap();
         set method = $req["method"];
         set path = $req["path"];
+        set body = $req["body"];
         set peer = client.peer_addr();
         print("request:", $method, $path, "from", $peer);
 
         if [ $path == "/hello" ] {
-            set body = "<h1>Hello from Side</h1>";
-            set response = http::response(200, $body, "text/html; charset=utf-8");
+            set response_body = "<h1>Hello from Side</h1>";
+            set response = http::response(200, $response_body, "text/html; charset=utf-8");
+        } elif [ $path == "/echo" ] {
+            set response = http::response(200, $body);
         } else {
             set response = http::response(404, "not found");
         }

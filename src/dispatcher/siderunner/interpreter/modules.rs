@@ -17,32 +17,116 @@ const STD_MODULES: &[&str] = &[
     "process",
     "regex",
     "env",
+    "side",
 ];
+
+/// Where an expanded line came from: `file == None` means the main script
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceLocation {
+    pub file: Option<String>,
+    pub line: usize,
+}
+
+/// Maps lines of the expanded script back to their original files
+#[derive(Debug, Clone, Default)]
+pub struct SourceMap {
+    locations: Vec<SourceLocation>,
+    /// Path of the main script, used for lines that belong to it
+    pub main_file: Option<String>,
+}
+
+impl SourceMap {
+    pub fn location(&self, line: usize) -> Option<&SourceLocation> {
+        if line == 0 {
+            return None;
+        }
+        self.locations.get(line - 1)
+    }
+
+    /// Resolves an expanded line into `(file, original line in that file)`
+    pub fn resolve(&self, line: usize) -> (Option<String>, usize) {
+        match self.location(line) {
+            Some(location) => (
+                location.file.clone().or_else(|| self.main_file.clone()),
+                location.line,
+            ),
+            None => (self.main_file.clone(), line),
+        }
+    }
+}
+
+/// Source after `#include` expansion together with the line map
+#[derive(Debug, Clone)]
+pub struct ExpandedSource {
+    pub source: String,
+    pub map: SourceMap,
+}
+
+#[derive(Default)]
+struct LineBuilder {
+    text: String,
+    locations: Vec<SourceLocation>,
+}
+
+impl LineBuilder {
+    fn push_line(&mut self, file: Option<&str>, line: usize, text: &str) {
+        self.text.push_str(text);
+        self.text.push('\n');
+        self.locations.push(SourceLocation {
+            file: file.map(str::to_string),
+            line,
+        });
+    }
+
+    fn append(&mut self, mut other: LineBuilder) {
+        self.text.push_str(&other.text);
+        self.locations.append(&mut other.locations);
+    }
+}
 
 /// Expands `#include` directives: `std::...` modules are built in and validated,
 /// `super::<name>` modules are loaded from the `.venv` folder next to the script.
-pub fn expand_includes(source: &str, base_dir: Option<&Path>) -> Result<String, ParseError> {
+pub fn expand_includes(
+    source: &str,
+    base_dir: Option<&Path>,
+) -> Result<ExpandedSource, ParseError> {
     let mut visited = HashSet::new();
-    expand(source, base_dir, &mut visited)
+    let mut included = LineBuilder::default();
+    let mut own = LineBuilder::default();
+    expand_source(
+        source,
+        base_dir,
+        &mut visited,
+        None,
+        &mut included,
+        &mut own,
+    )?;
+    included.append(own);
+    Ok(ExpandedSource {
+        source: included.text,
+        map: SourceMap {
+            locations: included.locations,
+            main_file: None,
+        },
+    })
 }
 
-fn expand(
+fn expand_source(
     source: &str,
     base_dir: Option<&Path>,
     visited: &mut HashSet<String>,
-) -> Result<String, ParseError> {
-    let mut included = String::new();
-    let mut own = String::new();
-
+    file: Option<&str>,
+    included: &mut LineBuilder,
+    own: &mut LineBuilder,
+) -> Result<(), ParseError> {
     for (idx, line) in source.lines().enumerate() {
+        let line_no = idx + 1;
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix("#include") else {
-            own.push_str(line);
-            own.push('\n');
+            own.push_line(file, line_no, line);
             continue;
         };
 
-        let line_no = idx + 1;
         let target = rest.trim();
 
         if let Some(module) = target.strip_prefix("super::") {
@@ -57,14 +141,19 @@ fn expand(
                 let path = resolve_module(name, base_dir);
                 let text = fs::read_to_string(&path).map_err(|e| ParseError {
                     line: line_no,
-                    message: format!(
-                        "cannot read module `{name}` from {}: {e}",
-                        path.display()
-                    ),
+                    message: format!("cannot read module `{name}` from {}: {e}", path.display()),
                 })?;
-                let expanded = expand(&text, base_dir, visited)?;
-                included.push_str(&expanded);
-                included.push('\n');
+                let module_file = path.to_string_lossy().into_owned();
+                let mut module_own = LineBuilder::default();
+                expand_source(
+                    &text,
+                    base_dir,
+                    visited,
+                    Some(&module_file),
+                    included,
+                    &mut module_own,
+                )?;
+                included.append(module_own);
             }
         } else if let Some(module) = target.strip_prefix("std::") {
             let name = module.split("::").next().unwrap_or("").trim();
@@ -87,10 +176,10 @@ fn expand(
         }
 
         // keep the line count so later error lines still match the source
-        own.push('\n');
+        own.push_line(file, line_no, "");
     }
 
-    Ok(format!("{included}{own}"))
+    Ok(())
 }
 
 fn resolve_module(name: &str, base_dir: Option<&Path>) -> PathBuf {

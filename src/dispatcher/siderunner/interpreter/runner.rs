@@ -4,7 +4,7 @@ use std::process::Command;
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
-use super::eval::{CommandRunner, execute_with_args};
+use super::eval::{CommandRunner, ErrorFrame, RuntimeError, execute_with_source};
 use super::modules::expand_includes;
 use super::parser::parse;
 
@@ -91,17 +91,28 @@ impl CommandRunner for ProcessRunner<'_> {
 pub fn run_script(
     source: &str,
     base_dir: Option<&Path>,
+    script_name: Option<&str>,
     dry_run: bool,
     write_on: bool,
     extra_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let expanded = expand_includes(source, base_dir)?;
-    let program = parse(&expanded)?;
+    let mut expanded = expand_includes(source, base_dir)?;
+    expanded.map.main_file = script_name.map(str::to_string);
+    let program = parse(&expanded.source).map_err(|error| {
+        let (file, line) = expanded.map.resolve(error.line);
+        let mut scoped = RuntimeError::new(line, error.message);
+        scoped.trace.push(ErrorFrame {
+            function: "main".to_string(),
+            line,
+            file,
+        });
+        scoped
+    })?;
     let mut runner = ProcessRunner {
         dry_run,
         write_on,
         extra_args,
     };
-    execute_with_args(&program, &mut runner, extra_args)?;
+    execute_with_source(&program, &mut runner, extra_args, &expanded.map)?;
     Ok(())
 }

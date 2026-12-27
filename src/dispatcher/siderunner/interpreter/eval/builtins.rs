@@ -1,5 +1,8 @@
 use super::super::stdlib::{http, native, net};
+use super::super::value::IntKind;
 use super::*;
+use crate::config::{AppConfig, ScriptEntry};
+use crate::dispatcher::siderunner::etc;
 
 impl Interpreter<'_> {
     pub(super) fn call_builtin(
@@ -22,13 +25,13 @@ impl Interpreter<'_> {
                         Ok(Value::Int(items.borrow().len() as i64))
                     }
                     Value::Dict(map) => Ok(Value::Int(map.borrow().len() as i64)),
-                    other => Err(RuntimeError {
+                    other => Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "`len` expects string, array, vec or dict, got {}",
                             other.type_name()
                         ),
-                    }),
+                    )),
                 }
             }
             "str" => {
@@ -39,43 +42,37 @@ impl Interpreter<'_> {
                 check_arity(name, &args, 1, 1, line)?;
                 match &args[0] {
                     Value::Int(n) => Ok(Value::Int(*n)),
+                    Value::TypedInt(n, _) => Ok(Value::Int(*n as i64)),
                     Value::Float(f) => Ok(Value::Int(*f as i64)),
+                    Value::Float32(f) => Ok(Value::Int(*f as i64)),
                     Value::Bool(b) => Ok(Value::Int(*b as i64)),
-                    Value::Str(text) => {
-                        text.trim()
-                            .parse::<i64>()
-                            .map(Value::Int)
-                            .map_err(|_| RuntimeError {
-                                line,
-                                message: format!("cannot convert `{text}` to int"),
-                            })
-                    }
-                    other => Err(RuntimeError {
-                        line,
-                        message: format!("cannot convert {} to int", other.type_name()),
+                    Value::Str(text) => text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
+                        RuntimeError::new(line, format!("cannot convert `{text}` to int"))
                     }),
+                    other => Err(RuntimeError::new(
+                        line,
+                        format!("cannot convert {} to int", other.type_name()),
+                    )),
                 }
+            }
+            "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let kind = int_kind_by_name(name).expect("typed integer name is matched above");
+                let raw =
+                    value_to_i128(&args[0]).map_err(|message| RuntimeError::new(line, message))?;
+                Ok(Value::TypedInt(kind.wrap(raw), kind))
             }
             "float" => {
                 check_arity(name, &args, 1, 1, line)?;
-                match &args[0] {
-                    Value::Int(n) => Ok(Value::Float(*n as f64)),
-                    Value::Float(f) => Ok(Value::Float(*f)),
-                    Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
-                    Value::Str(text) => {
-                        text.trim()
-                            .parse::<f64>()
-                            .map(Value::Float)
-                            .map_err(|_| RuntimeError {
-                                line,
-                                message: format!("cannot convert `{text}` to float"),
-                            })
-                    }
-                    other => Err(RuntimeError {
-                        line,
-                        message: format!("cannot convert {} to float", other.type_name()),
-                    }),
-                }
+                let value =
+                    value_to_f64(&args[0]).map_err(|message| RuntimeError::new(line, message))?;
+                Ok(Value::Float(value))
+            }
+            "float32" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let value =
+                    value_to_f64(&args[0]).map_err(|message| RuntimeError::new(line, message))?;
+                Ok(Value::Float32(value as f32))
             }
             "bool" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -100,13 +97,10 @@ impl Interpreter<'_> {
             "File" => {
                 check_arity(name, &args, 1, 2, line)?;
                 let Value::Str(path) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
-                            "`File` expects a path string, got {}",
-                            args[0].type_name()
-                        ),
-                    });
+                        format!("`File` expects a path string, got {}", args[0].type_name()),
+                    ));
                 };
                 let mode = match args.get(1) {
                     None => FileMode::ReadWrite,
@@ -116,22 +110,17 @@ impl Interpreter<'_> {
                         "a" => FileMode::Append,
                         "rw" | "r+" | "w+" => FileMode::ReadWrite,
                         other => {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: format!(
-                                    "unknown file mode `{other}` (expected r, w, a or rw)"
-                                ),
-                            });
+                                format!("unknown file mode `{other}` (expected r, w, a or rw)"),
+                            ));
                         }
                     },
                     Some(other) => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
-                                "file mode must be a string, got {}",
-                                other.type_name()
-                            ),
-                        });
+                            format!("file mode must be a string, got {}", other.type_name()),
+                        ));
                     }
                 };
                 Ok(Value::File(Rc::new(RefCell::new(FileHandle {
@@ -144,13 +133,10 @@ impl Interpreter<'_> {
             "env" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(key) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
-                            "env expects a variable name, got {}",
-                            args[0].type_name()
-                        ),
-                    });
+                        format!("env expects a variable name, got {}", args[0].type_name()),
+                    ));
                 };
                 Ok(Value::Option(Rc::new(
                     std::env::var(key).ok().map(Value::Str),
@@ -159,10 +145,7 @@ impl Interpreter<'_> {
             "env_or" => {
                 check_arity(name, &args, 2, 2, line)?;
                 let (Value::Str(key), Value::Str(default)) = (&args[0], &args[1]) else {
-                    return Err(RuntimeError {
-                        line,
-                        message: "env_or expects two strings".into(),
-                    });
+                    return Err(RuntimeError::new(line, "env_or expects two strings"));
                 };
                 Ok(Value::Str(
                     std::env::var(key).unwrap_or_else(|_| default.clone()),
@@ -171,13 +154,10 @@ impl Interpreter<'_> {
             "spawn" => {
                 check_arity(name, &args, 1, 2, line)?;
                 let Value::Str(program) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
-                            "spawn expects a command name, got {}",
-                            args[0].type_name()
-                        ),
-                    });
+                        format!("spawn expects a command name, got {}", args[0].type_name()),
+                    ));
                 };
                 let mut command = Command::new(program);
                 match args.get(1) {
@@ -185,30 +165,29 @@ impl Interpreter<'_> {
                     Some(Value::List(items)) | Some(Value::Array(items)) => {
                         for item in items.borrow().iter() {
                             let Value::Str(arg) = item else {
-                                return Err(RuntimeError {
+                                return Err(RuntimeError::new(
                                     line,
-                                    message: format!(
+                                    format!(
                                         "spawn arguments must be strings, got {}",
                                         item.type_name()
                                     ),
-                                });
+                                ));
                             };
                             command.arg(arg);
                         }
                     }
                     Some(other) => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "spawn expects a vec of argument strings, got {}",
                                 other.type_name()
                             ),
-                        });
+                        ));
                     }
                 }
-                let child = command.spawn().map_err(|e| RuntimeError {
-                    line,
-                    message: format!("failed to spawn `{program}`: {e}"),
+                let child = command.spawn().map_err(|e| {
+                    RuntimeError::new(line, format!("failed to spawn `{program}`: {e}"))
                 })?;
                 Ok(Value::Process(Rc::new(RefCell::new(child))))
             }
@@ -218,14 +197,13 @@ impl Interpreter<'_> {
                 let (Some(Value::Str(pattern)), Some(Value::Str(text))) =
                     (args.first(), args.get(1))
                 else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!("{name} expects string arguments"),
-                    });
+                        format!("{name} expects string arguments"),
+                    ));
                 };
-                let regex = Regex::new(pattern).map_err(|e| RuntimeError {
-                    line,
-                    message: format!("invalid regex `{pattern}`: {e}"),
+                let regex = Regex::new(pattern).map_err(|e| {
+                    RuntimeError::new(line, format!("invalid regex `{pattern}`: {e}"))
                 })?;
                 match name {
                     "regex_match" => Ok(Value::Bool(regex.is_match(text))),
@@ -243,10 +221,10 @@ impl Interpreter<'_> {
                     }
                     _ => {
                         let Some(Value::Str(replacement)) = args.get(2) else {
-                            return Err(RuntimeError {
+                            return Err(RuntimeError::new(
                                 line,
-                                message: "regex_replace expects a replacement string".into(),
-                            });
+                                "regex_replace expects a replacement string",
+                            ));
                         };
                         Ok(Value::Str(
                             regex.replace_all(text, replacement.as_str()).into_owned(),
@@ -257,60 +235,61 @@ impl Interpreter<'_> {
             "net::listen" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(addr) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "net::listen expects an address string, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
-                let handle = net::listen(addr).map_err(|message| RuntimeError { line, message })?;
+                let handle =
+                    net::listen(addr).map_err(|message| RuntimeError::new(line, message))?;
                 Ok(Value::Listener(Rc::new(RefCell::new(handle))))
             }
             "net::connect" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(addr) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "net::connect expects an address string, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
                 let handle =
-                    net::connect(addr).map_err(|message| RuntimeError { line, message })?;
+                    net::connect(addr).map_err(|message| RuntimeError::new(line, message))?;
                 Ok(Value::Connection(Rc::new(RefCell::new(handle))))
             }
             "native::load" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(path) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "native::load expects a library path string, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
                 let handle =
-                    native::load(path).map_err(|message| RuntimeError { line, message })?;
+                    native::load(path).map_err(|message| RuntimeError::new(line, message))?;
                 Ok(Value::Library(Rc::new(RefCell::new(handle))))
             }
             "http::parse_request" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(text) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "http::parse_request expects raw request text, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
-                let parsed =
-                    http::parse_request(text).map_err(|message| RuntimeError { line, message })?;
+                let parsed = http::parse_request(text)
+                    .map_err(|message| RuntimeError::new(line, message))?;
                 let mut map = BTreeMap::new();
                 map.insert("method".to_string(), Value::Str(parsed.method));
                 map.insert("path".to_string(), Value::Str(parsed.path));
@@ -322,40 +301,40 @@ impl Interpreter<'_> {
             "http::response" => {
                 check_arity(name, &args, 2, 3, line)?;
                 let Value::Int(status) = args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "http::response expects an int status, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
                 if !(100..=599).contains(&status) {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!("invalid HTTP status code {status}"),
-                    });
+                        format!("invalid HTTP status code {status}"),
+                    ));
                 }
                 let Value::Str(body) = &args[1] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "http::response expects a string body, got {}",
                             args[1].type_name()
                         ),
-                    });
+                    ));
                 };
                 let content_type = match args.get(2) {
                     None | Some(Value::Null) => String::new(),
                     Some(Value::Str(text)) => text.clone(),
                     Some(other) => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "http::response content type must be a string, got {}",
                                 other.type_name()
                             ),
-                        });
+                        ));
                     }
                 };
                 Ok(Value::Str(http::build_response(
@@ -364,57 +343,97 @@ impl Interpreter<'_> {
                     &content_type,
                 )))
             }
-            "http::request" => {
-                check_arity(name, &args, 2, 4, line)?;
-                let Value::Str(method) = &args[0] else {
-                    return Err(RuntimeError {
+            "http::read_request" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let Value::Connection(connection) = &args[0] else {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
+                            "http::read_request expects a connection, got {}",
+                            args[0].type_name()
+                        ),
+                    ));
+                };
+                let request = http::read_request(&mut connection.borrow_mut())
+                    .map_err(|message| RuntimeError::new(line, message))?;
+                let value = request.map(|parsed| {
+                    let mut map = BTreeMap::new();
+                    map.insert("method".to_string(), Value::Str(parsed.method));
+                    map.insert("path".to_string(), Value::Str(parsed.path));
+                    map.insert("version".to_string(), Value::Str(parsed.version));
+                    map.insert("headers".to_string(), headers_dict(parsed.headers));
+                    map.insert("body".to_string(), Value::Str(parsed.body));
+                    Value::Dict(Rc::new(RefCell::new(map)))
+                });
+                Ok(Value::Option(Rc::new(value)))
+            }
+            "http::request" => {
+                check_arity(name, &args, 2, 5, line)?;
+                let Value::Str(method) = &args[0] else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!(
                             "http::request expects a method string, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
                 let Value::Str(url) = &args[1] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "http::request expects a URL string, got {}",
                             args[1].type_name()
                         ),
-                    });
+                    ));
                 };
                 let headers = match args.get(2) {
-                    None | Some(Value::Null) => Vec::new(),
+                    None => Vec::new(),
+                    Some(value) if is_absent(value) => Vec::new(),
                     Some(Value::Dict(map)) => map
                         .borrow()
                         .iter()
                         .map(|(key, value)| (key.clone(), value.to_text()))
                         .collect(),
                     Some(other) => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "http::request headers must be a dict, got {}",
                                 other.type_name()
                             ),
-                        });
+                        ));
                     }
                 };
                 let body = match args.get(3) {
-                    None | Some(Value::Null) => None,
+                    None => None,
+                    Some(value) if is_absent(value) => None,
                     Some(Value::Str(text)) => Some(text.clone()),
                     Some(other) => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "http::request body must be a string, got {}",
                                 other.type_name()
                             ),
-                        });
+                        ));
                     }
                 };
-                let result = match http::request(method, url, headers, body) {
+                let timeout_ms = match args.get(4) {
+                    None => None,
+                    Some(value) if is_absent(value) => None,
+                    Some(Value::Int(ms)) if *ms >= 0 => Some(*ms as u64),
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "http::request timeout must be a non-negative int, got {}",
+                                other.type_name()
+                            ),
+                        ));
+                    }
+                };
+                let result = match http::request(method, url, headers, body, timeout_ms) {
                     Ok(response) => {
                         let mut map = BTreeMap::new();
                         map.insert("status".to_string(), Value::Int(response.status as i64));
@@ -429,13 +448,13 @@ impl Interpreter<'_> {
             "async::fetch" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let Value::Str(url) = &args[0] else {
-                    return Err(RuntimeError {
+                    return Err(RuntimeError::new(
                         line,
-                        message: format!(
+                        format!(
                             "async::fetch expects a URL string, got {}",
                             args[0].type_name()
                         ),
-                    });
+                    ));
                 };
                 Ok(result_value(http::fetch(url)))
             }
@@ -446,26 +465,26 @@ impl Interpreter<'_> {
                         let mut urls = Vec::new();
                         for item in items.borrow().iter() {
                             let Value::Str(url) = item else {
-                                return Err(RuntimeError {
+                                return Err(RuntimeError::new(
                                     line,
-                                    message: format!(
+                                    format!(
                                         "async::fetch_all expects URL strings, got {}",
                                         item.type_name()
                                     ),
-                                });
+                                ));
                             };
                             urls.push(url.clone());
                         }
                         urls
                     }
                     other => {
-                        return Err(RuntimeError {
+                        return Err(RuntimeError::new(
                             line,
-                            message: format!(
+                            format!(
                                 "async::fetch_all expects a vec of URLs, got {}",
                                 other.type_name()
                             ),
-                        });
+                        ));
                     }
                 };
                 let results: Vec<Value> = http::fetch_all(urls)
@@ -474,10 +493,70 @@ impl Interpreter<'_> {
                     .collect();
                 Ok(Value::List(Rc::new(RefCell::new(results))))
             }
-            _ => Err(RuntimeError {
+            "side::tasks" => {
+                check_arity(name, &args, 0, 0, line)?;
+                Ok(tasks_dict(line)?)
+            }
+            "side::project" => {
+                check_arity(name, &args, 0, 0, line)?;
+                let dir = std::env::current_dir()
+                    .map_err(|e| RuntimeError::new(line, format!("current_dir: {e}")))?;
+                let mut map = BTreeMap::new();
+                map.insert("dir".to_string(), Value::Str(dir.display().to_string()));
+                map.insert(
+                    "scripts".to_string(),
+                    Value::Str(AppConfig::scripts_dir().display().to_string()),
+                );
+                map.insert("tasks".to_string(), tasks_dict(line)?);
+                Ok(Value::Dict(Rc::new(RefCell::new(map))))
+            }
+            "side::task" => {
+                check_arity(name, &args, 1, 2, line)?;
+                let Value::Str(task) = &args[0] else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!(
+                            "side::task expects a task name string, got {}",
+                            args[0].type_name()
+                        ),
+                    ));
+                };
+                let extra = match args.get(1) {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::List(items)) | Some(Value::Array(items)) => {
+                        let mut values = Vec::new();
+                        for item in items.borrow().iter() {
+                            let Value::Str(text) = item else {
+                                return Err(RuntimeError::new(
+                                    line,
+                                    format!(
+                                        "side::task arguments must be strings, got {}",
+                                        item.type_name()
+                                    ),
+                                ));
+                            };
+                            values.push(text.clone());
+                        }
+                        values
+                    }
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "side::task extra arguments must be a vec of strings, got {}",
+                                other.type_name()
+                            ),
+                        ));
+                    }
+                };
+                let code = etc::run_named_task(task, &extra)
+                    .map_err(|message| RuntimeError::new(line, message))?;
+                Ok(Value::Int(code as i64))
+            }
+            _ => Err(RuntimeError::new(
                 line,
-                message: format!("unknown function `{name}`"),
-            }),
+                format!("unknown function `{name}`"),
+            )),
         }
     }
 }
@@ -488,4 +567,94 @@ fn headers_dict(headers: Vec<(String, String)>) -> Value {
         .map(|(name, value)| (name, Value::Str(value)))
         .collect();
     Value::Dict(Rc::new(RefCell::new(map)))
+}
+
+fn int_kind_by_name(name: &str) -> Option<IntKind> {
+    match name {
+        "int8" => Some(IntKind::I8),
+        "int16" => Some(IntKind::I16),
+        "int32" => Some(IntKind::I32),
+        "int64" => Some(IntKind::I64),
+        "uint8" => Some(IntKind::U8),
+        "uint16" => Some(IntKind::U16),
+        "uint32" => Some(IntKind::U32),
+        "uint64" => Some(IntKind::U64),
+        _ => None,
+    }
+}
+
+fn value_to_i128(value: &Value) -> Result<i128, String> {
+    match value {
+        Value::Int(n) => Ok(*n as i128),
+        Value::TypedInt(n, _) => Ok(*n),
+        Value::Float(f) => Ok(*f as i128),
+        Value::Float32(f) => Ok(*f as i128),
+        Value::Bool(b) => Ok(*b as i128),
+        Value::Str(text) => text
+            .trim()
+            .parse::<i128>()
+            .map_err(|_| format!("cannot convert `{text}` to integer")),
+        other => Err(format!("cannot convert {} to integer", other.type_name())),
+    }
+}
+
+fn value_to_f64(value: &Value) -> Result<f64, String> {
+    match value {
+        Value::Int(n) => Ok(*n as f64),
+        Value::TypedInt(n, _) => Ok(*n as f64),
+        Value::Float(f) => Ok(*f),
+        Value::Float32(f) => Ok(*f as f64),
+        Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+        Value::Str(text) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("cannot convert `{text}` to float")),
+        other => Err(format!("cannot convert {} to float", other.type_name())),
+    }
+}
+
+fn tasks_dict(line: usize) -> Result<Value, RuntimeError> {
+    let main_toml = AppConfig::scripts_dir().join("main.toml");
+    let tasks = if main_toml.exists() {
+        AppConfig::load_project()
+            .map_err(|message| RuntimeError::new(line, message))?
+            .scripts
+    } else {
+        Default::default()
+    };
+    let map: BTreeMap<String, Value> = tasks
+        .iter()
+        .map(|(name, entry)| (name.clone(), task_dict(entry)))
+        .collect();
+    Ok(Value::Dict(Rc::new(RefCell::new(map))))
+}
+
+fn task_dict(entry: &ScriptEntry) -> Value {
+    let mut map = BTreeMap::new();
+    if let Some(bin) = &entry.bin {
+        map.insert("bin".to_string(), Value::Str(bin.clone()));
+    }
+    if let Some(file) = &entry.file {
+        map.insert(
+            "file".to_string(),
+            Value::Str(file.to_string_lossy().into_owned()),
+        );
+    }
+    if let Some(args) = &entry.args {
+        let items: Vec<Value> = args.iter().cloned().map(Value::Str).collect();
+        map.insert(
+            "args".to_string(),
+            Value::List(Rc::new(RefCell::new(items))),
+        );
+    }
+    Value::Dict(Rc::new(RefCell::new(map)))
+}
+
+/// `None` (an empty Option) and `null` both mean "argument omitted"
+fn is_absent(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Option(option) => option.is_none(),
+        _ => false,
+    }
 }

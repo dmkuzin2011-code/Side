@@ -1,8 +1,11 @@
 use super::super::interpreter::*;
 
+mod automation;
+mod errors;
 mod eval;
 mod stdlib;
 mod syntax;
+mod types;
 
 #[derive(Default)]
 struct MockRunner {
@@ -61,4 +64,26 @@ fn words(source: &str) -> Vec<Word> {
             _ => None,
         })
         .collect()
+}
+
+struct ChannelRunner {
+    tx: std::sync::mpsc::Sender<String>,
+}
+
+impl CommandRunner for ChannelRunner {
+    fn run(&mut self, _line: usize, name: &str, args: &[String]) -> Result<i32, String> {
+        if name == "echo" {
+            let _ = self.tx.send(args.join(" "));
+        }
+        Ok(0)
+    }
+
+    fn capture(
+        &mut self,
+        _line: usize,
+        _name: &str,
+        _args: &[String],
+    ) -> Result<(i32, String), String> {
+        Ok((0, String::new()))
+    }
 }

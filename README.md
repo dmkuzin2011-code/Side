@@ -5,49 +5,70 @@
 [![Rust](https://img.shields.io/badge/Rust-7A0D25?style=flat&logo=rust&logoColor=white)](https://rust-lang.org)
 ![CLI](https://img.shields.io/badge/CLI-tool-blue?logo=windowsterminal&logoColor=white)
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
-# Side
-### This is an automation tool capable of interacting with the network and other binaries.
->How does it differ from a shell?
-- Has its own TCP proxy.
-- Possibility of global aliases.
-- Multithreaded recursion.
 
-## Run
-```bash
+# Side
+
+Side is an automation tool and an embedded scripting language (`.side`) in a single binary. It runs shell-like commands, talks to the network (TCP, HTTP, async requests), loads native libraries (`.dll` / `.so` / `.dylib`) and ships its own TCP proxy.
+
+[Quick start](#quick-start) · [Commands](#commands) · [Tasks and aliases](#tasks-and-aliases) · [Language](#side-language) · [Standard library](#standard-library) · [Docker](#docker) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
+
+## Quick start
+
+Download the archive for your platform from [Releases](https://github.com/dmkuzin2011-code/Side/releases) (`side-linux.zip`, `side-macos.zip` or `side-windows.zip`), unpack it and put `side` on your `PATH`:
+
+```sh
+unzip side-linux.zip -d side
+export PATH="$PWD/side:$PATH"     # Windows: add the unpacked folder to PATH
+side --version
+```
+
+Initialize a project in the current directory — this creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`) and `bin/`:
+
+```sh
 side init
 ```
-*(create scripts folder with main.toml and proxy.toml and empty bin folder)*
-```bash
-side run <name_of_the_file.side>
-```
-## Docker
-Build an image with `side` (and `pack`) inside:
-```bash
-docker build -t side .
-```
-Run `side` in a container, mounting the current directory as `/workspace`:
-```bash
-docker run --rm -v "$(pwd):/workspace" -w /workspace side init
-docker run --rm -v "$(pwd):/workspace" -w /workspace side run build
-```
-On Windows PowerShell use `-v "${PWD}:/workspace"`.
 
-Aliases are stored in `/root/.config/side` inside the container. Mount a volume to keep them between runs:
-```bash
-docker run --rm -v "$(pwd):/workspace" -v side-config:/root/.config/side -w /workspace side alias add b build
+Save as `hello.side`:
+
+```side
+set name = "world";
+if [ len($args) > 0 ] {
+    set name = $args[0];
+}
+print("Hello, $name!");
 ```
-Use `pack` inside the container to archive binaries and scripts into a zip, the same way CI does:
-```bash
-docker run --rm -v "$(pwd):/workspace" -w /workspace side pack target scripts side.zip
+
+```console
+$ side run hello.side -- Side
+Hello, Side!
 ```
-The image contains only `side` and `pack`. If your scripts need extra tools (e.g. `cargo`), extend this image in a custom Dockerfile:
-```dockerfile
-FROM side
-RUN apt-get update && apt-get install -y --no-install-recommends <your-tools> && rm -rf /var/lib/apt/lists/*
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `side init` | Creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`) and `bin/` in the current directory. |
+| `side run <target> [--dry-run] [-- <args...>]` | Runs a `.side` file, a task from `scripts/main.toml` or an alias chain; extra arguments are passed to the script as `$args`. |
+| `side alias add <name> <target>` / `list` / `remove <name>` | Manages global aliases stored in the system config folder (`aliases.toml`). |
+| `side bin <name> [args...]` | Runs a binary from `bin/`. |
+| `side proxy [--nginx \| --container]` | Parses `scripts/proxy.toml`, generates an nginx snippet (`--nginx`, default `scripts/side-proxy.conf`) or runs the built-in TCP proxy (`--container`). |
+| `side -v` / `--version` | Prints the version. |
+
+`pack` bundles the release binaries (and `scripts/` if present) into a zip archive:
+
+```sh
+target/release/pack target/release side.zip
+target/release/pack target/release scripts side.zip
 ```
-## How make .side files and main.toml?
-Instead of cluttering your terminal with long commands, you can define them in `scripts/main.toml`. Each task is a `[[script]]` block.
-```
+
+## Tasks and aliases
+
+Instead of long terminal commands, define tasks in `scripts/main.toml`. Each task is a `[[script]]` block:
+
+```toml
+[settings]
+write_on = false
+
 [[script]]
 name = "build"
 bin = "cargo"
@@ -58,35 +79,60 @@ name = "hello"
 file = "hello.side"
 args = ["world"]
 ```
-`bin` tasks run a binary; `file` tasks run a `.side` script (resolved relative to the current directory or `scripts/`). Task `args` and extra CLI arguments (`side run hello -- Alice`) are passed to `.side` scripts as `$args`. An optional `[settings]` table overrides the global settings for the project, e.g. `write_on = true` prints the interpreter's command trace. `side init` creates a ready-to-run `hello.side` task.
 
-Shell-like syntax.
-```
-echo "Hello, World!"
-```
-Create global aliases that persist across different directories (saved in your system's config folder).
-```bash
-# Create an alias "b" for the "build" task
-side alias add b build
+`bin` tasks run a binary; `file` tasks run a `.side` script (resolved relative to the current directory or `scripts/`). Task `args` and extra CLI arguments (`side run hello -- Alice`) are passed to `.side` scripts as `$args`. `[settings] write_on = true` prints the interpreter's command trace for the project.
 
-# List all your aliases
+Global aliases persist across directories:
+
+```sh
+side alias add b build     # alias "b" for the "build" task
 side alias list
-
-# Remove an alias when you no longer need it
 side alias remove b
 ```
 
-## .side language
+### Automation from `.side`
+
+`#include std::side` exposes the automation layer inside scripts:
+
+- `side::tasks()` → dict of tasks from `scripts/main.toml` (`{name: {bin | file, args}}`);
+- `side::task(name[, args])` → runs a task (`.side` tasks run in a nested interpreter, binary tasks are spawned) and returns its exit code;
+- `side::project()` → dict with `dir`, `scripts` and `tasks`.
+
+```side
+set tasks = side::tasks();
+if [ tasks.contains("build") ] {
+    set code = side::task("build", Vec["--release"]);
+    if [ $code != 0 ] { print "build failed"; }
+}
+```
+
+## `.side` language
+
 `.side` files are executed by the built-in interpreter: commands are still plain shell-like lines, and the language adds variables, typed values, collections, functions, modules and control flow. Statements are separated by `;` or by a line break; blocks are written in `{ }`, conditions in `[ ]`.
 
-**Types and operators**
+### Types and operators
 
-- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`.
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`.
 - Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
+- Fixed-width types (explicit, used at FFI boundaries): `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`.
 
-**Control flow**
+### Fixed-width numbers
+
+`int8(x)`, `uint8(x)`, `int32(x)`, `float32(x)` … convert a value to the explicit type; integers wrap to two's complement of their width and `typeof` reports the type name:
+
+```side
+set small = int8(200);          # -56
+set byte = uint8(300);          # 44
+set flags = $byte + 10;         # same kind stays uint8 (wraps)
+set wide = int8(100) + int16(100);   # promotes to int16: 200
+set mixed = int8(5) + 10;       # mixed with plain int → int64: 15
+```
+
+Arithmetic promotes to the wider kind; equal widths keep their kind (signed + unsigned of the same width widen to the next signed kind). `int(x)` turns any typed integer back into a plain `int`. Plain `int`/`float` stay the default — existing scripts are unaffected.
+
+### Control flow
 
 ```side
 set total = 0;
@@ -120,7 +166,7 @@ switch [ $status ] {
 }
 ```
 
-**Collections**
+### Collections
 
 ```side
 set fixed = [0; 500];             # fixed-size array of 500 zeros
@@ -135,7 +181,7 @@ echo $fixed[0] $d["a"] $items[-1];
 
 Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `index`, `clear`, `reverse`, `copy`; dicts — `keys`, `values`, `get`, `contains`, `pop`, `clear`; arrays — `copy`, `to_list`, `reverse`; strings — `upper`, `lower`, `strip`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `find`.
 
-**Functions**
+### Functions
 
 ```side
 fn add [a:0; b:0;] { return $a + $b; }      # defaults; `fn add [a; b]` has no defaults
@@ -150,7 +196,7 @@ if [ r.is_ok() ] { print r.unwrap(); }       # 5
 
 Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
 
-**Match**
+### Match
 
 `match` destructures `Result`/`Option` or compares with literal patterns:
 
@@ -167,7 +213,55 @@ match [ Some(7) ] {
 }
 ```
 
-**Arguments, environment, processes**
+### Errors and scope
+
+Every runtime and parse error carries its location: the failing line, the function it happened in, the file (`#include super::` modules are mapped back to their own files) and the call stack of user functions:
+
+```
+Line [2]: index 5 out of range (length 2)
+  at explode (helpers.side:2)
+  at run (app.side:3)
+  at main (app.side:5)
+```
+
+`server.serve` prints the same scoped error for a failing handler (`[SERVE] handler ... failed: ...`) and continues with the next client, so one bad request cannot take the server down.
+
+### Commands and status
+
+`print` is a built-in command (and function) that prints its arguments separated by a space. Any other command name is started as a process; its exit code is available as `$status`, and a non-zero exit code does not stop the script. `$(command args...)` runs a command and captures its trimmed stdout — an integer result becomes an `int`, anything else a string:
+
+```side
+set running = $(pgrep -c -f "tail -f /workspace/work/keep.txt");
+if [ $running < 2 ] {
+    sh -c "nohup tail -f /workspace/work/keep.txt >/dev/null 2>&1 &";
+}
+```
+
+See [examples/process-limit.side](examples/process-limit.side) for a script that keeps at most two worker processes per folder.
+
+## Standard library
+
+```side
+#include std::vector
+#include std::io::{File, Path}
+#include std::exception::{Result, Option}
+#include super::math          # loads .venv/math.side next to the script
+```
+
+Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`, `side`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, `side::task`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+
+### Files
+
+```side
+set f = File("file.txt");            # read/write, created on first write; modes: "r", "w", "a", "rw"
+f.write("Hello World", "UTF-8");     # encoding is optional (UTF-8 only)
+f.close();
+
+set g = File("file.txt", "r");
+set text = g.read();
+```
+
+### Arguments, environment, processes
 
 - `$args` — the extra arguments passed after `--` (`side run script.side -- one two`).
 - `env(name)` returns an `Option` (`Some(value)` or `None`); `env_or(name, default)` returns the value or the default.
@@ -180,11 +274,11 @@ p.kill();
 set code = p.wait();
 ```
 
-**Regex**
+### Regex
 
 `regex_match(pattern, text)` → bool, `regex_find(pattern, text)` → `Option`, `regex_find_all(pattern, text)` → vec, `regex_replace(pattern, text, replacement)` → string (supports `$1` group references).
 
-**Async**
+### Async
 
 `#include std::async` — HTTP helpers running on a shared tokio runtime (plain `http://` only):
 
@@ -197,14 +291,14 @@ set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:
 
 `async::fetch` runs one request and returns `Result` with the response body; `async::fetch_all` spawns every request as an independent `'static` tokio task, so they run concurrently, and returns a vec of `Result`s in the input order.
 
-**Server sockets**
+### Server sockets
 
 `#include std::net` — TCP servers and clients:
 
 - `net::listen(addr)` binds a listener and returns a `listener` with `accept()`, `accept_timeout(ms)` (returns an `Option`), `local_addr()` and `close()`.
 - `net::connect(addr)` opens an outgoing connection and returns a `connection`.
-- A `connection` has `read()` (next chunk, `""` on EOF), `read_until(marker)` and `read_line()` (both return an `Option`, `None` when the peer closes first), `read_to_end()`, `write(text)`, `set_timeout(ms)` (`0` disables the timeout), `peer_addr()`, `local_addr()` and `close()`.
-- `server.serve(handler[, limit])` accepts connections in a loop and calls the `fn handler(client)` defined in the script for each one (`limit` stops after that many connections); the handler writes the response and closes the connection.
+- A `connection` has `read()` (next chunk, `""` on EOF), `read_until(marker)` and `read_line()` (both return an `Option`, `None` when the peer closes first), `read_exact(n)` (exactly `n` bytes, error on early close), `try_read()` (non-blocking: `None` while no data is available, `Some("")` on EOF), `read_to_end()`, `write(text)`, `set_timeout(ms)` (`0` disables the timeout), `peer_addr()`, `local_addr()` and `close()`.
+- `server.serve(handler[, limit])` accepts connections in a loop and calls the `fn handler(client)` defined in the script for each one (`limit` stops after that many connections); the handler writes the response and closes the connection. If the handler fails, the error is logged with its file/function scope and the server keeps serving.
 
 String literals support `\n`, `\r`, `\t`, `\0` escapes, so a plain HTTP server fits in a short script (see [examples/http-server.side](examples/http-server.side)):
 
@@ -229,24 +323,26 @@ while [ true ] {
 
 Connections are handled one at a time (the loop is synchronous); `accept_timeout` lets a loop poll for new clients between handling existing connections, `serve` hides the accept loop behind a handler function, and `set_timeout` keeps a slow client from blocking the server forever.
 
-**HTTP helpers**
+### HTTP helpers
 
 `#include std::http` — server and client helpers on top of `std::net`:
 
 - `http::parse_request(text)` → dict with `method`, `path`, `version`, `headers` (dict, lowercased names) and `body`.
 - `http::response(status, body[, content_type])` → complete HTTP/1.1 response with `Content-Length` and `Connection: close`.
-- `http::request(method, url[, headers_dict, body])` → `Result` with a dict of `status`, `headers` and `body`.
+- `http::read_request(client)` → `Option` with the same dict as `parse_request`, reading headers and then the `Content-Length` body from the connection (`None` when the peer closes before headers).
+- `http::request(method, url[, headers_dict, body, timeout_ms])` → `Result` with a dict of `status`, `headers` and `body`; `timeout_ms` bounds the whole round-trip (`None`/`null` skips a positional argument).
 
 ```side
 #include std::net
 #include std::http
 
 fn handle [client] {
-    set request = client.read_until("\r\n\r\n");
+    set request = http::read_request($client);
     if [ request.is_some() ] {
-        set req = http::parse_request(request.unwrap());
+        set req = request.unwrap();
         set path = $req["path"];
-        client.write(http::response(200, "path: " + $path));
+        set body = $req["body"];
+        client.write(http::response(200, "path: " + $path + " body: " + $body));
     }
     client.close();
 }
@@ -263,7 +359,7 @@ if [ r.is_ok() ] {
 
 See [examples/http-server.side](examples/http-server.side) and [examples/http-client.side](examples/http-client.side) for a complete client/server pair.
 
-**Native libraries**
+### Native libraries
 
 `#include std::native` — load `.dll` / `.so` / `.dylib` libraries and call their C-ABI functions:
 
@@ -282,37 +378,72 @@ lib.close();
 
 `call` passes up to 6 `int64` arguments and returns an `int`, `call_float` does the same with doubles, and `call_text` passes C strings and expects a C string back. The caller is responsible for matching the library's ABI. The library stays loaded until `lib.close()` or the end of the script.
 
-**Modules**
+Typed calls match the C return width exactly and return the matching fixed-width value: `lib.call_i8`, `call_i16`, `call_i32`, `call_i64`, `call_u8`, `call_u16`, `call_u32`, `call_u64`, `call_f32` (C `float`), `call_bool` (C `_Bool`) and `call_void`:
 
 ```side
-#include std::vector
-#include std::io::{File, Path}
-#include std::exception::{Result, Option}
-#include super::math          # loads .venv/math.side next to the script
+set sum = lib.call_i32("add32", 2, 3);     # int32, 5
+set byte = lib.call_u8("sub_u8", 1, 2);    # uint8, 255
+set half = lib.call_f32("half32", 8.0);    # float32, 4.0
+lib.call_void("reset", 0);
 ```
 
-Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+## Docker
 
-**Files**
+Build an image with `side` (and `pack`) inside:
 
-```side
-set f = File("file.txt");            # read/write, created on first write; modes: "r", "w", "a", "rw"
-f.write("Hello World", "UTF-8");     # encoding is optional (UTF-8 only)
-f.close();
-
-set g = File("file.txt", "r");
-set text = g.read();
+```sh
+docker build -t side .
 ```
 
-**Commands and status**
+Run `side` in a container, mounting the current directory as `/workspace`:
 
-`print` is a built-in command (and function) that prints its arguments separated by a space. Any other command name is started as a process; its exit code is available as `$status`, and a non-zero exit code does not stop the script. `$(command args...)` runs a command and captures its trimmed stdout — an integer result becomes an `int`, anything else a string:
-
-```side
-set running = $(pgrep -c -f "tail -f /workspace/work/keep.txt");
-if [ $running < 2 ] {
-    sh -c "nohup tail -f /workspace/work/keep.txt >/dev/null 2>&1 &";
-}
+```sh
+docker run --rm -v "$(pwd):/workspace" -w /workspace side init
+docker run --rm -v "$(pwd):/workspace" -w /workspace side run build
 ```
 
-See [examples/process-limit.side](examples/process-limit.side) for a script that keeps at most two worker processes per folder.
+On Windows PowerShell use `-v "${PWD}:/workspace"`.
+
+Aliases are stored in `/root/.config/side` inside the container. Mount a volume to keep them between runs:
+
+```sh
+docker run --rm -v "$(pwd):/workspace" -v side-config:/root/.config/side -w /workspace side alias add b build
+```
+
+Use `pack` inside the container to archive binaries and scripts into a zip, the same way CI does:
+
+```sh
+docker run --rm -v "$(pwd):/workspace" -w /workspace side pack target scripts side.zip
+```
+
+The image contains only `side` and `pack`. If your scripts need extra tools (e.g. `cargo`), extend this image in a custom Dockerfile:
+
+```dockerfile
+FROM side
+RUN apt-get update && apt-get install -y --no-install-recommends <your-tools> && rm -rf /var/lib/apt/lists/*
+```
+
+## Benchmarks
+
+`benches/interpreter.rs` is a dependency-free benchmark suite (`harness = false`, runs in the release profile):
+
+```sh
+cargo bench              # all benchmarks
+cargo bench -- fib       # only names containing "fib"
+```
+
+It reports total time and microseconds per iteration for arithmetic loops, recursive `fib(20)`, function calls, `vec`/`dict`/string operations, typed integer arithmetic and parsing (`parse_1k_stmts`, `parse_10k_stmts`). The interpreter is exposed as a library (`side::dispatcher::siderunner::interpreter`), so benchmarks and integration tests can drive `parse` / `execute` directly.
+
+## Contributing
+
+Build from source (Rust stable, edition 2024):
+
+```sh
+cargo build --release     # binaries: target/release/side and target/release/pack
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, how to add a language feature and the test/benchmark commands.
+
+## License
+
+Side is licensed under the [Mozilla Public License 2.0](LICENSE.txt).

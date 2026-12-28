@@ -310,6 +310,8 @@ Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`
 
 ### Packages
 
+Official packages live in [`packages/`](packages/README.md): `json` (parse/stringify), `url` (parse, query strings, percent-encoding) and `base64` (encode/decode).
+
 `side pkg` installs modules into `.venv` and records them in `side.lock`:
 
 ```sh

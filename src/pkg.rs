@@ -135,6 +135,43 @@ pub fn module_entry_exists(venv: &Path, name: &str) -> bool {
         || venv.join(name).join("mod.side").is_file()
 }
 
+/// Whether a package directory has a module entry: `<name>.side`, `<name>/<name>.side` or `mod.side`
+fn package_entry_exists(dir: &Path, name: &str) -> bool {
+    dir.join(format!("{name}.side")).is_file()
+        || dir.join(name).join(format!("{name}.side")).is_file()
+        || dir.join("mod.side").is_file()
+}
+
+/// Splits `url#subdir` for git sources
+fn split_source(source: &str) -> (&str, Option<&str>) {
+    if let Some((url, subdir)) = source.split_once('#') {
+        if is_git_source(url) && !subdir.is_empty() {
+            return (url, Some(subdir));
+        }
+    }
+    (source, None)
+}
+
+/// Finds the package root inside an installed directory: the directory itself,
+/// an explicit `#subdir`, `packages/<name>` or `<name>`
+fn find_package_root(dir: &Path, name: &str, subdir: Option<&str>) -> Option<PathBuf> {
+    if package_entry_exists(dir, name) {
+        return Some(dir.to_path_buf());
+    }
+    if let Some(subdir) = subdir {
+        let candidate = dir.join(subdir);
+        if package_entry_exists(&candidate, name) {
+            return Some(candidate);
+        }
+    }
+    for candidate in [dir.join("packages").join(name), dir.join(name)] {
+        if package_entry_exists(&candidate, name) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn git_commit(dir: &Path) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -168,19 +205,20 @@ pub fn install(
     remove_path(&target_dir)?;
     remove_path(&target_file)?;
 
+    let (source_url, subdir) = split_source(source);
     let mut version = None;
     let mut commit = None;
 
-    if is_git_source(source) {
+    if is_git_source(source_url) {
         let output = Command::new("git")
-            .args(["clone", "--depth", "1", "--quiet", source])
+            .args(["clone", "--depth", "1", "--quiet", source_url])
             .arg(&target_dir)
             .output()
             .map_err(|e| format!("failed to run git: {e}"))?;
         if !output.status.success() {
             let _ = remove_path(&target_dir);
             return Err(format!(
-                "git clone {source} failed: {}",
+                "git clone {source_url} failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
@@ -189,7 +227,7 @@ pub fn install(
             version = manifest.package.version;
         }
     } else {
-        let source_path = Path::new(source);
+        let source_path = Path::new(source_url);
         if source_path.is_file() {
             fs::copy(source_path, &target_file)
                 .map_err(|e| format!("copy {}: {e}", source_path.display()))?;
@@ -200,6 +238,24 @@ pub fn install(
             }
         } else {
             return Err(format!("package source not found: {source}"));
+        }
+    }
+
+    if let Some(root) = find_package_root(&target_dir, name, subdir) {
+        if root != target_dir {
+            let staging = venv.join(format!(".{name}.staging"));
+            remove_path(&staging)?;
+            copy_dir_all(&root, &staging)?;
+            remove_path(&target_dir)?;
+            if let Err(e) = fs::rename(&staging, &target_dir) {
+                let _ = remove_path(&staging);
+                return Err(format!("failed to install package `{name}`: {e}"));
+            }
+            if version.is_none() {
+                if let Some(manifest) = read_manifest(&target_dir) {
+                    version = manifest.package.version;
+                }
+            }
         }
     }
 
@@ -354,6 +410,104 @@ mod tests {
         assert!(err.contains("no module entry"), "{err}");
         assert!(!venv.join("empty").exists());
         assert!(list(&lock).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_git_source_finds_package_subdirectory() {
+        let dir = temp_dir("git-subdir");
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join("packages").join("hello")).unwrap();
+        fs::write(
+            repo.join("packages").join("hello").join("side.toml"),
+            "[package]\nname = \"hello\"\nversion = \"0.3.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("packages").join("hello").join("hello.side"),
+            "fn hi [] { return \"hi\"; }\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let source = format!("file://{}", repo.display());
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("hello", &source, &venv, &lock).unwrap();
+        assert_eq!(entry.version.as_deref(), Some("0.3.0"));
+        assert!(entry.commit.is_some());
+        assert!(venv.join("hello").join("hello.side").is_file());
+        assert!(!venv.join("hello").join("packages").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_git_source_with_subdir_fragment() {
+        let dir = temp_dir("git-fragment");
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join("libs").join("hello")).unwrap();
+        fs::write(
+            repo.join("libs").join("hello").join("mod.side"),
+            "fn hi [] { return \"hi\"; }\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let source = format!("file://{}#libs/hello", repo.display());
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("hello", &source, &venv, &lock).unwrap();
+        assert_eq!(entry.source, source);
+        assert!(venv.join("hello").join("mod.side").is_file());
+        assert!(!venv.join("hello").join("libs").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_local_repository_root_finds_package_subdirectory() {
+        let dir = temp_dir("local-root");
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join("packages").join("hello")).unwrap();
+        fs::write(
+            repo.join("packages").join("hello").join("hello.side"),
+            "fn hi [] { return \"hi\"; }\n",
+        )
+        .unwrap();
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("hello", repo.to_str().unwrap(), &venv, &lock).unwrap();
+        assert_eq!(entry.name, "hello");
+        assert!(venv.join("hello").join("hello.side").is_file());
+        assert!(!venv.join("hello").join("packages").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -21,10 +21,19 @@ side pkg add base64 ./packages/base64
 side pkg list
 ```
 
-From a git URL (once this folder is published as its own repository, use the repository URL):
+From the Side repository — the package is found in `packages/<name>`:
 
 ```bash
-side pkg add json https://github.com/dmkuzin2011-code/side-packages.git
+side pkg add json https://github.com/dmkuzin2011-code/Side.git
+side pkg add url https://github.com/dmkuzin2011-code/Side.git
+side pkg add base64 https://github.com/dmkuzin2011-code/Side.git
+```
+
+From any other git repository — the package is looked up at the repository root, in `packages/<name>`, in `<name>`, or in an explicit `#subdir`:
+
+```bash
+side pkg add json https://github.com/user/side-packages.git
+side pkg add json https://github.com/user/monorepo.git#libs/json
 ```
 
 Local paths are copied into `.venv/<name>/`, git sources are cloned with `--depth 1` and their commit is stored in `side.lock`.

@@ -55,10 +55,11 @@ Guidelines:
 
 ## Packages
 
-Side ships with an official package collection in [`packages/`](packages/README.md) — a standalone repository layout (`side-packages`) that can be published and installed with `side pkg`:
+Side ships with an official package collection in [`packages/`](packages/README.md) — a standalone repository layout (`side-packages`) installed with `side pkg`:
 
 ```bash
-side pkg add json ./packages/json
+side pkg add json ./packages/json                                  # from a local checkout
+side pkg add json https://github.com/dmkuzin2011-code/Side.git     # from the Side repository
 side pkg add url ./packages/url
 side pkg add base64 ./packages/base64
 ```

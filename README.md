@@ -323,12 +323,13 @@ Official packages live in [`packages/`](packages/README.md): `json` (parse/strin
 ```sh
 side pkg add math ./math.side                      # a single-file module
 side pkg add mathx ./lib                           # a package directory
-side pkg add httpkit https://github.com/user/side-httpkit.git   # a git repository
+side pkg add json https://github.com/dmkuzin2011-code/Side.git   # from the Side repository
+side pkg add json https://github.com/user/monorepo.git#libs/json # explicit subdirectory
 side pkg list
 side pkg remove math
 ```
 
-A package is either a single `<name>.side` file or a directory with an entry point `<name>/<name>.side` or `<name>/mod.side`; `#include super::<name>` finds both. A package directory may contain a `side.toml` manifest:
+A package is either a single `<name>.side` file or a directory with an entry point `<name>/<name>.side` or `<name>/mod.side`; `#include super::<name>` finds both. Git sources are cloned with `--depth 1`; the package is looked up at the repository root, in `packages/<name>`, in `<name>`, or in the `#subdir` given in the source. A package directory may contain a `side.toml` manifest:
 
 ```toml
 [package]

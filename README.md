@@ -14,9 +14,9 @@ Side is an automation tool and an embedded scripting language (`.side`) in a sin
 
 ## Preview
 
-<video src="assets/side-preview.mp4" poster="assets/side-preview.png" controls muted playsinline></video>
+![Side preview](assets/side-preview.gif)
 
-[Watch the preview](assets/side-preview.mp4) — `side pkg add`, `side run`, `side up`, `side ps` and `side down` in one run.
+[Watch the full-quality MP4](assets/side-preview.mp4) — `side pkg add`, `side run`, `side up`, `side ps` and `side down` in one run.
 
 ## Quick start
 

@@ -3,3 +3,5 @@
 /release-win
 /etc-docs
 /etc_docs
+/.agents
+/skills-lock.json

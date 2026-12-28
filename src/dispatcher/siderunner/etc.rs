@@ -2,10 +2,25 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::run::run_script_file;
 use super::super::{CONSOLE, ensure_initialized};
+use super::interpreter::{expand_includes, parse};
+use super::run::run_script_file;
 use crate::config::{AppConfig, CONFIG};
 use rich_rust::markup::escape;
+
+/// Follows the alias chain starting at `target` (remembered between runs)
+fn resolve_alias_chain(target: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let cfg = CONFIG.lock().unwrap();
+    let mut current = target.to_string();
+    let mut seen = HashSet::new();
+    while let Some(next) = cfg.resolve_alias(&current) {
+        if !seen.insert(current.clone()) {
+            return Err(format!("Alias cycle detected: {current}").into());
+        }
+        current = next.clone();
+    }
+    Ok(current)
+}
 
 /// Run a named script/alias or a .side file path
 pub fn cmd_run(
@@ -14,18 +29,7 @@ pub fn cmd_run(
     extra_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 1. resolve the alias chain from config (remembered between runs)
-    let target = {
-        let cfg = CONFIG.lock().unwrap();
-        let mut current = target.to_string();
-        let mut seen = HashSet::new();
-        while let Some(next) = cfg.resolve_alias(&current) {
-            if !seen.insert(current.clone()) {
-                return Err(format!("Alias cycle detected: {current}").into());
-            }
-            current = next.clone();
-        }
-        current
-    };
+    let target = resolve_alias_chain(target)?;
 
     // 2. if target is an existing file, run it directly (.side syntax)
     if Path::new(&target).exists() {
@@ -89,7 +93,7 @@ fn run_binary_cmd(
         CONSOLE.print(&format!("[yellow]\\[DRY-RUN][/] {}", escape(&cmdline)));
         return Ok(());
     }
-    if write_on{
+    if write_on {
         CONSOLE.print(&format!("[green]$ [/]{}", escape(&cmdline)));
     }
     let status = Command::new(bin).args(args).status()?;
@@ -162,5 +166,77 @@ pub fn run_named_task(name: &str, extra_args: &[String]) -> Result<i32, String> 
                 .map_err(|e| e.to_string())
         }
         _ => Err(format!("task `{name}` has neither bin nor file")),
+    }
+}
+
+/// Result of checking a `.side` file without executing it
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckReport {
+    pub path: String,
+    pub statements: usize,
+}
+
+/// Expands includes and parses a `.side` file; errors carry the original file and line
+pub fn check_script_file(path: &str) -> Result<CheckReport, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let base_dir = Path::new(path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let mut expanded = expand_includes(&content, base_dir)
+        .map_err(|error| format!("{path}:{}: {}", error.line, error.message))?;
+    expanded.map.main_file = Some(path.to_string());
+    let program = parse(&expanded.source).map_err(|error| {
+        let (file, line) = expanded.map.resolve(error.line);
+        match file {
+            Some(file) => format!("{file}:{line}: {}", error.message),
+            None => format!("line {line}: {}", error.message),
+        }
+    })?;
+    Ok(CheckReport {
+        path: path.to_string(),
+        statements: program.len(),
+    })
+}
+
+/// Check a script or task without running it
+pub fn cmd_check(target: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let target = resolve_alias_chain(target)?;
+
+    if Path::new(&target).exists() {
+        let report = check_script_file(&target)?;
+        CONSOLE.print(&format!(
+            "[green]ok[/] [cyan]{}[/] [yellow]({} statements)[/]",
+            escape(&report.path),
+            report.statements
+        ));
+        return Ok(());
+    }
+
+    ensure_initialized()?;
+    let project = AppConfig::load_project()?;
+    let entry = project
+        .scripts
+        .get(&target)
+        .ok_or_else(|| format!("Script/alias not found: {target}"))?;
+    match (&entry.bin, &entry.file) {
+        (Some(bin), _) => {
+            CONSOLE.print(&format!(
+                "[yellow]task `{}` runs binary `{}` — nothing to check[/]",
+                escape(&target),
+                escape(bin)
+            ));
+            Ok(())
+        }
+        (None, Some(file)) => {
+            let path = resolve_script_path(file)?;
+            let report = check_script_file(&path.to_string_lossy())?;
+            CONSOLE.print(&format!(
+                "[green]ok[/] [cyan]{}[/] [yellow]({} statements)[/]",
+                escape(&report.path),
+                report.statements
+            ));
+            Ok(())
+        }
+        _ => Err(format!("Script {target} has neither bin nor file").into()),
     }
 }

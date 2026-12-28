@@ -1,0 +1,285 @@
+# url.side — URL parsing and percent-encoding written in Side.
+#
+#   #include super::url
+#   set parts = url_parse("https://example.com:8080/a?x=1#top");   # Result: Ok(dict) / Err(message)
+#   set encoded = url_encode("a b&c");                            # "a%20b%26c"
+#   set decoded = url_decode("a%20b");                            # Result: Ok("a b")
+#   set query = url_parse_query("x=1&y=hello+world");             # Result: Ok(dict)
+
+fn url_slice [text; start; end] {
+    set out = "";
+    set i = $start;
+    while [ $i < $end ] {
+        set out = $out + $text[$i];
+        set i = $i + 1;
+    }
+    return $out;
+}
+
+fn url_hex_value [c] {
+    set digits = "0123456789abcdef";
+    return $digits.find($c.lower());
+}
+
+fn url_hex_upper [byte] {
+    set digits = "0123456789ABCDEF";
+    set high = $byte / 16;
+    set low = $byte % 16;
+    return $digits[$high] + $digits[$low];
+}
+
+fn url_is_unreserved [ch] {
+    if [ $ch >= "A" && $ch <= "Z" ] {
+        return true;
+    }
+    if [ $ch >= "a" && $ch <= "z" ] {
+        return true;
+    }
+    if [ $ch >= "0" && $ch <= "9" ] {
+        return true;
+    }
+    if [ $ch == "-" || $ch == "_" || $ch == "." || $ch == "~" ] {
+        return true;
+    }
+    return false;
+}
+
+# url_encode(text) -> string: percent-encodes everything except unreserved characters
+fn url_encode [text] {
+    set out = "";
+    for [ set ch in $text ] {
+        set code = ord($ch);
+        if [ url_is_unreserved($ch) ] {
+            set out = $out + $ch;
+        } elif [ $code < 128 ] {
+            set out = $out + "%" + url_hex_upper($code);
+        } elif [ $code < 2048 ] {
+            set out = $out + "%" + url_hex_upper(192 + $code / 64) + "%" + url_hex_upper(128 + $code % 64);
+        } elif [ $code < 65536 ] {
+            set out = $out + "%" + url_hex_upper(224 + $code / 4096) + "%" + url_hex_upper(128 + ($code / 64) % 64) + "%" + url_hex_upper(128 + $code % 64);
+        } else {
+            set out = $out + "%" + url_hex_upper(240 + $code / 262144) + "%" + url_hex_upper(128 + ($code / 4096) % 64) + "%" + url_hex_upper(128 + ($code / 64) % 64) + "%" + url_hex_upper(128 + $code % 64);
+        }
+    }
+    return $out;
+}
+
+fn url_decode_bytes [text] {
+    set bytes = Vec[];
+    set i = 0;
+    set n = len($text);
+    while [ $i < $n ] {
+        set c = $text[$i];
+        if [ $c == "%" ] {
+            if [ $i + 2 >= $n ] {
+                return Err("incomplete percent escape");
+            }
+            set high = url_hex_value($text[$i + 1]);
+            set low = url_hex_value($text[$i + 2]);
+            if [ $high < 0 || $low < 0 ] {
+                return Err("invalid percent escape");
+            }
+            bytes.append($high * 16 + $low);
+            set i = $i + 3;
+        } else {
+            set code = ord($c);
+            if [ $code < 128 ] {
+                bytes.append($code);
+            } elif [ $code < 2048 ] {
+                bytes.append(192 + $code / 64);
+                bytes.append(128 + $code % 64);
+            } elif [ $code < 65536 ] {
+                bytes.append(224 + $code / 4096);
+                bytes.append(128 + ($code / 64) % 64);
+                bytes.append(128 + $code % 64);
+            } else {
+                bytes.append(240 + $code / 262144);
+                bytes.append(128 + ($code / 4096) % 64);
+                bytes.append(128 + ($code / 64) % 64);
+                bytes.append(128 + $code % 64);
+            }
+            set i = $i + 1;
+        }
+    }
+    return Ok($bytes);
+}
+
+fn url_bytes_to_string [bytes] {
+    set out = "";
+    set i = 0;
+    set n = len($bytes);
+    while [ $i < $n ] {
+        set b = $bytes[$i];
+        if [ $b < 128 ] {
+            set out = $out + chr($b);
+            set i = $i + 1;
+        } elif [ $b < 224 ] {
+            if [ $i + 1 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            if [ $b2 < 128 || $b2 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 192) * 64 + ($b2 - 128));
+            set i = $i + 2;
+        } elif [ $b < 240 ] {
+            if [ $i + 2 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            set b3 = $bytes[$i + 2];
+            if [ $b2 < 128 || $b2 > 191 || $b3 < 128 || $b3 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 224) * 4096 + ($b2 - 128) * 64 + ($b3 - 128));
+            set i = $i + 3;
+        } else {
+            if [ $i + 3 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            set b3 = $bytes[$i + 2];
+            set b4 = $bytes[$i + 3];
+            if [ $b2 < 128 || $b2 > 191 || $b3 < 128 || $b3 > 191 || $b4 < 128 || $b4 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 240) * 262144 + ($b2 - 128) * 4096 + ($b3 - 128) * 64 + ($b4 - 128));
+            set i = $i + 4;
+        }
+    }
+    return Ok($out);
+}
+
+# url_decode(text) -> Result: Ok(decoded string) or Err(message)
+fn url_decode [text] {
+    set bytes = url_decode_bytes($text);
+    if [ bytes.is_err() ] {
+        return $bytes;
+    }
+    return url_bytes_to_string(bytes.unwrap());
+}
+
+fn url_decode_plus [text] {
+    return url_decode($text.replace("+", " "));
+}
+
+# url_parse_query(query) -> Result: Ok(dict) or Err(message)
+fn url_parse_query [text] {
+    set result = ();
+    if [ len($text) == 0 ] {
+        return Ok($result);
+    }
+    for [ set pair in $text.split("&") ] {
+        if [ len($pair) == 0 ] {
+            continue;
+        }
+        set eq = $pair.find("=");
+        set key = $pair;
+        set value = "";
+        if [ $eq >= 0 ] {
+            set key = url_slice($pair, 0, $eq);
+            set value = url_slice($pair, $eq + 1, len($pair));
+        }
+        set decoded_key = url_decode_plus($key);
+        if [ decoded_key.is_err() ] {
+            return $decoded_key;
+        }
+        set decoded_value = url_decode_plus($value);
+        if [ decoded_value.is_err() ] {
+            return $decoded_value;
+        }
+        set result[decoded_key.unwrap()] = decoded_value.unwrap();
+    }
+    return Ok($result);
+}
+
+fn url_is_digits [text] {
+    if [ len($text) == 0 ] {
+        return false;
+    }
+    for [ set ch in $text ] {
+        if [ $ch < "0" || $ch > "9" ] {
+            return false;
+        }
+    }
+    return true;
+}
+
+# url_parse(text) -> Result: Ok(dict with scheme, userinfo, host, port, path, query, fragment)
+fn url_parse [text] {
+    set rest = $text;
+    set scheme = "";
+    set has_authority = false;
+    set scheme_end = $rest.find("://");
+    if [ $scheme_end >= 0 ] {
+        set raw_scheme = url_slice($rest, 0, $scheme_end);
+        set scheme = $raw_scheme.lower();
+        set rest = url_slice($rest, $scheme_end + 3, len($rest));
+        set has_authority = true;
+    }
+    set fragment = "";
+    set hash = $rest.find("#");
+    if [ $hash >= 0 ] {
+        set fragment = url_slice($rest, $hash + 1, len($rest));
+        set rest = url_slice($rest, 0, $hash);
+    }
+    set query_text = "";
+    set question = $rest.find("?");
+    if [ $question >= 0 ] {
+        set query_text = url_slice($rest, $question + 1, len($rest));
+        set rest = url_slice($rest, 0, $question);
+    }
+    set authority = "";
+    set path = "";
+    if [ $has_authority ] {
+        set after = $rest;
+        set slash = $after.find("/");
+        if [ $slash >= 0 ] {
+            set authority = url_slice($after, 0, $slash);
+            set path = url_slice($after, $slash, len($after));
+        } else {
+            set authority = $after;
+            set path = "/";
+        }
+    } elif [ $rest.starts_with("//") ] {
+        set after = url_slice($rest, 2, len($rest));
+        set slash = $after.find("/");
+        if [ $slash >= 0 ] {
+            set authority = url_slice($after, 0, $slash);
+            set path = url_slice($after, $slash, len($after));
+        } else {
+            set authority = $after;
+            set path = "/";
+        }
+    } else {
+        set path = $rest;
+    }
+    set userinfo = "";
+    set at = $authority.find("@");
+    if [ $at >= 0 ] {
+        set userinfo = url_slice($authority, 0, $at);
+        set authority = url_slice($authority, $at + 1, len($authority));
+    }
+    set host = $authority;
+    set port = None;
+    set colon = $authority.find(":");
+    if [ $colon >= 0 ] {
+        set host = url_slice($authority, 0, $colon);
+        set port_text = url_slice($authority, $colon + 1, len($authority));
+        if [ len($port_text) > 0 ] {
+            if [ url_is_digits($port_text) == false ] {
+                return Err("invalid port `" + $port_text + "`");
+            }
+            set port = int($port_text);
+        }
+    }
+    if [ len($scheme) == 0 && len($host) == 0 && len($path) == 0 ] {
+        return Err("empty url");
+    }
+    set query = url_parse_query($query_text);
+    if [ query.is_err() ] {
+        return $query;
+    }
+    return Ok(("scheme": $scheme, "userinfo": $userinfo, "host": $host, "port": $port, "path": $path, "query": query.unwrap(), "fragment": $fragment));
+}

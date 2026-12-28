@@ -53,6 +53,28 @@ Guidelines:
 - Prefer pure functions in the evaluator helpers (`apply_binary`, `index_get`, …) and return `RuntimeError` instead of panicking.
 - Do not break existing scripts: new syntax should be additive.
 
+## Packages
+
+Side ships with an official package collection in [`packages/`](packages/README.md) — a standalone repository layout (`side-packages`) that can be published and installed with `side pkg`:
+
+```bash
+side pkg add json ./packages/json
+side pkg add url ./packages/url
+side pkg add base64 ./packages/base64
+```
+
+Each package is a folder with a `side.toml` manifest and a `<name>.side` entry point; `#include super::<name>` loads it from `.venv`. The current collection contains `json` (parse/stringify), `url` (parse, query strings, percent-encoding) and `base64` (encode/decode).
+
+To contribute a package:
+
+1. Add `packages/<name>/side.toml` and `packages/<name>/<name>.side`.
+2. Prefix functions with the package name (`json_parse`, `url_encode`, …) — included functions share one global namespace.
+3. Return `Result` from fallible functions instead of aborting the script.
+4. Add a test to `src/dispatcher/siderunner/test/interpreter/packages.rs` and run `cargo test packages`.
+5. Document the package in `packages/README.md`.
+
+See [`packages/README.md`](packages/README.md) for the full package list, usage examples and conventions.
+
 ## Tests and checks
 
 - Every pull request must keep `cargo test` green.

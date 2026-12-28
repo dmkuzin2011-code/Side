@@ -52,6 +52,12 @@ Hello, Side!
 | `side alias add <name> <target>` / `list` / `remove <name>` | Manages global aliases stored in the system config folder (`aliases.toml`). |
 | `side bin <name> [args...]` | Runs a binary from `bin/`. |
 | `side proxy [--nginx \| --container]` | Parses `scripts/proxy.toml`, generates an nginx snippet (`--nginx`, default `scripts/side-proxy.conf`) or runs the built-in TCP proxy (`--container`). |
+| `side check <target>` | Checks a `.side` file or task without running it: includes, syntax and statement count; errors point at the file and line. |
+| `side pkg add <name> <source>` / `list` / `remove <name>` | Installs a module from a git URL or a local path into `.venv`, records it in `side.lock`, lists or removes packages. |
+| `side up [names...]` | Starts processes from `scripts/processes.toml` in the foreground and supervises them (restarts per policy, logs, Ctrl+C stops all). |
+| `side ps` | Shows processes from the manifest, whether they are running, their pid and the supervisor status. |
+| `side logs <name> [--lines N]` | Shows the tail of a process log (`.side/logs/<name>.log`). |
+| `side down [names...]` | Stops the supervisor and running processes. |
 | `side -v` / `--version` | Prints the version. |
 
 `pack` bundles the release binaries (and `scripts/` if present) into a zip archive:
@@ -60,6 +66,56 @@ Hello, Side!
 target/release/pack target/release side.zip
 target/release/pack target/release scripts side.zip
 ```
+
+## Processes
+
+`scripts/processes.toml` describes long-running processes of a project. `side up` starts them, prefixes their output with `[name]`, writes logs to `.side/logs/<name>.log` and restarts them according to their policy:
+
+```toml
+[[process]]
+name = "api"
+file = "api.side"          # a .side script with fn main, or use bin = "cargo"
+args = ["--port", "8080"]
+restart = "on-failure"     # never | on-failure | always
+restart_limit = 3          # 0 = unlimited
+
+[[process]]
+name = "worker"
+bin = "cargo"
+args = ["run", "--bin", "worker"]
+env = { RUST_LOG = "info" }
+restart = "always"
+```
+
+```sh
+side up                 # start everything and supervise (Ctrl+C stops all)
+side up api             # only selected processes
+side ps                 # status, pid, restart policy, supervisor
+side logs api --lines 20
+side down               # stop the supervisor and all processes
+side down api           # stop one process
+```
+
+A `.side` process runs as `side run <file> -- <args>`. A script may define a reserved entry function `main`; it is called after the top-level statements and its `Result` decides the exit status: `Ok(..)` (or any non-`Result` value) is success, `Err(message)` fails the script with exit code 1 and a scoped error:
+
+```side
+fn main [] -> Result<> {
+    print("starting");
+    if [ len($args) == 0 ] {
+        return Err("missing argument");
+    }
+    return Ok(0);
+}
+```
+
+```console
+$ side run fail.side
+starting
+[ERROR] Line [1]: main returned Err(boom)
+  at main (fail.side:1)
+```
+
+State lives in `.side/` (`pids/`, `logs/`, `supervisor.pid`, `stop`); add `.side/` to `.gitignore`.
 
 ## Tasks and aliases
 
@@ -196,6 +252,8 @@ if [ r.is_ok() ] { print r.unwrap(); }       # 5
 
 Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
 
+A function named `main` is reserved: if the script defines it and does not call it itself, it runs after the top-level statements and its `Result` decides the exit status (`Ok` → 0, `Err(message)` → error and exit code 1). See [Processes](#processes).
+
 ### Match
 
 `match` destructures `Result`/`Option` or compares with literal patterns:
@@ -249,6 +307,37 @@ See [examples/process-limit.side](examples/process-limit.side) for a script that
 ```
 
 Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`, `side`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, `side::task`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+
+### Packages
+
+`side pkg` installs modules into `.venv` and records them in `side.lock`:
+
+```sh
+side pkg add math ./math.side                      # a single-file module
+side pkg add mathx ./lib                           # a package directory
+side pkg add httpkit https://github.com/user/side-httpkit.git   # a git repository
+side pkg list
+side pkg remove math
+```
+
+A package is either a single `<name>.side` file or a directory with an entry point `<name>/<name>.side` or `<name>/mod.side`; `#include super::<name>` finds both. A package directory may contain a `side.toml` manifest:
+
+```toml
+[package]
+name = "mathx"
+version = "0.1.0"
+```
+
+`side.lock` stores the name, source, version and the git commit of every installed package:
+
+```toml
+[[package]]
+name = "mathx"
+source = "./lib"
+version = "0.1.0"
+```
+
+Git sources are cloned with `--depth 1`; local paths are copied. If the installed package has no module entry, the installation is rolled back.
 
 ### Files
 

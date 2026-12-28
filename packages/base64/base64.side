@@ -1,0 +1,186 @@
+# base64.side — Base64 encoding and decoding written in Side.
+#
+#   #include super::base64
+#   set encoded = base64_encode("hello");          # "aGVsbG8="
+#   set decoded = base64_decode("aGVsbG8=");       # Result: Ok("hello") / Err(message)
+#   set bytes = base64_decode_bytes("aGVsbG8=");   # Result: Ok(vec of ints)
+
+fn base64_alphabet [] {
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+}
+
+fn base64_value [ch] {
+    set alphabet = base64_alphabet();
+    return $alphabet.find($ch);
+}
+
+fn base64_utf8_bytes [text] {
+    set bytes = Vec[];
+    for [ set ch in $text ] {
+        set code = ord($ch);
+        if [ $code < 128 ] {
+            bytes.append($code);
+        } elif [ $code < 2048 ] {
+            bytes.append(192 + $code / 64);
+            bytes.append(128 + $code % 64);
+        } elif [ $code < 65536 ] {
+            bytes.append(224 + $code / 4096);
+            bytes.append(128 + ($code / 64) % 64);
+            bytes.append(128 + $code % 64);
+        } else {
+            bytes.append(240 + $code / 262144);
+            bytes.append(128 + ($code / 4096) % 64);
+            bytes.append(128 + ($code / 64) % 64);
+            bytes.append(128 + $code % 64);
+        }
+    }
+    return $bytes;
+}
+
+fn base64_bytes_to_string [bytes] {
+    set out = "";
+    set i = 0;
+    set n = len($bytes);
+    while [ $i < $n ] {
+        set b = $bytes[$i];
+        if [ $b < 128 ] {
+            set out = $out + chr($b);
+            set i = $i + 1;
+        } elif [ $b < 224 ] {
+            if [ $i + 1 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            if [ $b2 < 128 || $b2 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 192) * 64 + ($b2 - 128));
+            set i = $i + 2;
+        } elif [ $b < 240 ] {
+            if [ $i + 2 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            set b3 = $bytes[$i + 2];
+            if [ $b2 < 128 || $b2 > 191 || $b3 < 128 || $b3 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 224) * 4096 + ($b2 - 128) * 64 + ($b3 - 128));
+            set i = $i + 3;
+        } else {
+            if [ $i + 3 >= $n ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set b2 = $bytes[$i + 1];
+            set b3 = $bytes[$i + 2];
+            set b4 = $bytes[$i + 3];
+            if [ $b2 < 128 || $b2 > 191 || $b3 < 128 || $b3 > 191 || $b4 < 128 || $b4 > 191 ] {
+                return Err("invalid utf-8 sequence");
+            }
+            set out = $out + chr(($b - 240) * 262144 + ($b2 - 128) * 4096 + ($b3 - 128) * 64 + ($b4 - 128));
+            set i = $i + 4;
+        }
+    }
+    return Ok($out);
+}
+
+# base64_encode_bytes(bytes) -> string
+fn base64_encode_bytes [bytes] {
+    set alphabet = base64_alphabet();
+    set out = "";
+    set i = 0;
+    set n = len($bytes);
+    while [ $i < $n ] {
+        set b0 = $bytes[$i];
+        set b1 = 0;
+        set b2 = 0;
+        set have1 = $i + 1 < $n;
+        set have2 = $i + 2 < $n;
+        if [ $have1 ] {
+            set b1 = $bytes[$i + 1];
+        }
+        if [ $have2 ] {
+            set b2 = $bytes[$i + 2];
+        }
+        set triple = $b0 * 65536 + $b1 * 256 + $b2;
+        set out = $out + $alphabet[$triple / 262144] + $alphabet[($triple / 4096) % 64];
+        if [ $have1 ] {
+            set out = $out + $alphabet[($triple / 64) % 64];
+        } else {
+            set out = $out + "=";
+        }
+        if [ $have2 ] {
+            set out = $out + $alphabet[$triple % 64];
+        } else {
+            set out = $out + "=";
+        }
+        set i = $i + 3;
+    }
+    return $out;
+}
+
+# base64_decode_bytes(text) -> Result: Ok(vec of ints) or Err(message)
+fn base64_decode_bytes [text] {
+    set cleaned = "";
+    for [ set ch in $text ] {
+        if [ $ch == " " || $ch == "\n" || $ch == "\r" || $ch == "\t" ] {
+            continue;
+        }
+        set cleaned = $cleaned + $ch;
+    }
+    if [ len($cleaned) % 4 != 0 ] {
+        return Err("base64 length must be a multiple of 4");
+    }
+    set bytes = Vec[];
+    set i = 0;
+    set n = len($cleaned);
+    while [ $i < $n ] {
+        set c0 = base64_value($cleaned[$i]);
+        set c1 = base64_value($cleaned[$i + 1]);
+        set ch2 = $cleaned[$i + 2];
+        set ch3 = $cleaned[$i + 3];
+        set pad2 = $ch2 == "=";
+        set pad3 = $ch3 == "=";
+        if [ $c0 < 0 || $c1 < 0 ] {
+            return Err("invalid base64 character");
+        }
+        set c2 = 0;
+        set c3 = 0;
+        if [ $pad2 == false ] {
+            set c2 = base64_value($ch2);
+            if [ $c2 < 0 ] {
+                return Err("invalid base64 character");
+            }
+        }
+        if [ $pad3 == false ] {
+            set c3 = base64_value($ch3);
+            if [ $c3 < 0 ] {
+                return Err("invalid base64 character");
+            }
+        }
+        set triple = $c0 * 262144 + $c1 * 4096 + $c2 * 64 + $c3;
+        bytes.append($triple / 65536);
+        if [ $pad2 == false ] {
+            bytes.append(($triple / 256) % 256);
+        }
+        if [ $pad3 == false ] {
+            bytes.append($triple % 256);
+        }
+        set i = $i + 4;
+    }
+    return Ok($bytes);
+}
+
+# base64_encode(text) -> string
+fn base64_encode [text] {
+    return base64_encode_bytes(base64_utf8_bytes($text));
+}
+
+# base64_decode(text) -> Result: Ok(decoded string) or Err(message)
+fn base64_decode [text] {
+    set bytes = base64_decode_bytes($text);
+    if [ bytes.is_err() ] {
+        return $bytes;
+    }
+    return base64_bytes_to_string(bytes.unwrap());
+}

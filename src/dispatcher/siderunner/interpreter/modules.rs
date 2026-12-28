@@ -182,13 +182,25 @@ fn expand_source(
     Ok(())
 }
 
+/// Looks for a module in `.venv` next to the script, then in `.venv` of the
+/// current directory. A module is `<name>.side`, a package directory with
+/// `<name>/<name>.side`, or a package directory with `<name>/mod.side`.
 fn resolve_module(name: &str, base_dir: Option<&Path>) -> PathBuf {
-    let file = format!("{name}.side");
+    let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(base) = base_dir {
-        let candidate = base.join(".venv").join(&file);
-        if candidate.exists() {
-            return candidate;
+        roots.push(base.join(".venv"));
+    }
+    roots.push(PathBuf::from(".venv"));
+
+    for root in &roots {
+        let candidates = [
+            root.join(format!("{name}.side")),
+            root.join(name).join(format!("{name}.side")),
+            root.join(name).join("mod.side"),
+        ];
+        if let Some(found) = candidates.into_iter().find(|candidate| candidate.exists()) {
+            return found;
         }
     }
-    PathBuf::from(".venv").join(file)
+    PathBuf::from(".venv").join(format!("{name}.side"))
 }

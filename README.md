@@ -10,7 +10,13 @@
 
 Side is an automation tool and an embedded scripting language (`.side`) in a single binary. It runs shell-like commands, talks to the network (TCP, HTTP, async requests), loads native libraries (`.dll` / `.so` / `.dylib`) and ships its own TCP proxy.
 
-[Quick start](#quick-start) · [Commands](#commands) · [Tasks and aliases](#tasks-and-aliases) · [Language](#side-language) · [Standard library](#standard-library) · [Docker](#docker) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
+[Preview](#preview) · [Quick start](#quick-start) · [Commands](#commands) · [Tasks and aliases](#tasks-and-aliases) · [Language](#side-language) · [Standard library](#standard-library) · [Docker](#docker) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
+
+## Preview
+
+<video src="assets/side-preview.mp4" poster="assets/side-preview.png" controls muted playsinline></video>
+
+[Watch the preview](assets/side-preview.mp4) — `side pkg add`, `side run`, `side up`, `side ps` and `side down` in one run.
 
 ## Quick start
 

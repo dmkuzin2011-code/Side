@@ -672,3 +672,18 @@ fn match_destructures_result_and_option() {
         ]
     );
 }
+
+#[test]
+fn chr_and_ord_convert_code_points() {
+    let calls = run_program(
+        "set a = chr(65);
+set b = ord(\"A\");
+set c = chr(ord(\"z\"));
+echo $a $b $c;
+",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo A 65 z"]);
+    let err = run_program("set x = chr(-1);\n").unwrap_err();
+    assert!(err.contains("invalid Unicode code point"), "{err}");
+}

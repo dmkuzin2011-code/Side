@@ -1,8 +1,10 @@
 use super::super::interpreter::*;
 
 mod automation;
+mod entry;
 mod errors;
 mod eval;
+mod packages;
 mod stdlib;
 mod syntax;
 mod types;

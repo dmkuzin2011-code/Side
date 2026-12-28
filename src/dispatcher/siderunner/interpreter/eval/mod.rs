@@ -82,6 +82,7 @@ enum Flow {
 struct Function {
     params: Vec<Param>,
     body: Vec<Stmt>,
+    line: usize,
 }
 
 #[allow(dead_code)]
@@ -109,7 +110,10 @@ pub fn execute_with_source(
     let mut functions = HashMap::new();
     for stmt in program {
         if let Stmt::Function {
-            name, params, body, ..
+            line,
+            name,
+            params,
+            body,
         } = stmt
         {
             functions.insert(
@@ -117,6 +121,7 @@ pub fn execute_with_source(
                 Function {
                     params: params.clone(),
                     body: body.clone(),
+                    line: *line,
                 },
             );
         }
@@ -130,6 +135,7 @@ pub fn execute_with_source(
         args: args.to_vec(),
         source_map,
         call_stack: Vec::new(),
+        called_main: false,
     };
     let outcome = interpreter.exec_block(program);
     let flow = match outcome {
@@ -156,7 +162,7 @@ pub fn execute_with_source(
         error
     };
     match flow {
-        Flow::Next | Flow::Exit => Ok(()),
+        Flow::Next | Flow::Exit => interpreter.run_entry_main(),
         Flow::Break(line) => Err(with_main_frame(
             RuntimeError::new(line, "`break` outside of a loop"),
             line,
@@ -180,6 +186,7 @@ struct Interpreter<'a> {
     args: Vec<String>,
     source_map: &'a SourceMap,
     call_stack: Vec<String>,
+    called_main: bool,
 }
 
 impl Interpreter<'_> {
@@ -608,6 +615,9 @@ impl Interpreter<'_> {
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         if let Some(function) = self.functions.get(name).cloned() {
+            if name == "main" {
+                self.called_main = true;
+            }
             if args.len() > function.params.len() {
                 return Err(RuntimeError::new(
                     line,
@@ -663,6 +673,34 @@ impl Interpreter<'_> {
             };
         }
         self.call_builtin(line, name, args)
+    }
+
+    /// Calls the reserved `main` function when the script defines one and did not
+    /// call it itself. `Ok(..)` (or any non-Result value) is success, `Err(..)` fails
+    /// the script with the error message.
+    fn run_entry_main(&mut self) -> Result<(), RuntimeError> {
+        let Some(function) = self.functions.get("main").cloned() else {
+            return Ok(());
+        };
+        if self.called_main {
+            return Ok(());
+        }
+        let line = function.line;
+        let value = self.call_function(line, "main", Vec::new())?;
+        if let Value::Result(result) = &value
+            && let StdResult::Err(error) = &**result
+        {
+            let (file, resolved) = self.location_for_line(line);
+            let mut failure =
+                RuntimeError::new(resolved, format!("main returned Err({})", error.to_text()));
+            failure.trace.push(ErrorFrame {
+                function: "main".to_string(),
+                line: resolved,
+                file,
+            });
+            return Err(failure);
+        }
+        Ok(())
     }
 
     fn location_for_line(&self, line: usize) -> (Option<String>, usize) {

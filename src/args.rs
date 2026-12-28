@@ -53,6 +53,45 @@ pub enum Commands {
         #[arg(long, conflicts_with = "nginx")]
         container: bool,
     },
+
+    /// Check a script or task without running it (includes, syntax)
+    Check { target: String },
+
+    /// Manage modules installed into .venv (side.lock)
+    Pkg {
+        #[command(subcommand)]
+        action: PkgAction,
+    },
+
+    /// Start processes from scripts/processes.toml and supervise them
+    Up {
+        /// Only start these processes (default: all)
+        names: Vec<String>,
+    },
+
+    /// Show processes from scripts/processes.toml and whether they are running
+    Ps,
+
+    /// Show the tail of a process log
+    Logs {
+        name: String,
+        /// Number of lines to show
+        #[arg(long, default_value_t = 50)]
+        lines: usize,
+    },
+
+    /// Stop running processes (default: all)
+    Down { names: Vec<String> },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PkgAction {
+    /// Install a module: side pkg add <name> <git-url | path>
+    Add { name: String, source: String },
+    /// Show installed packages
+    List,
+    /// Remove a package: side pkg remove <name>
+    Remove { name: String },
 }
 
 #[derive(Subcommand, Debug)]

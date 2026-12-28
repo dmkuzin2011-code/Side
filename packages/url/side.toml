@@ -1,0 +1,4 @@
+[package]
+name = "url"
+version = "0.1.0"
+description = "URL parsing, percent-encoding and query strings for Side"

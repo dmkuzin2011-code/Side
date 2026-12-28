@@ -1,0 +1,337 @@
+# json.side — JSON parser and serializer written in Side.
+#
+#   #include super::json
+#   set value = json_parse("{\"a\": 1}");   # Result: Ok(dict) / Err(message)
+#   set text = json_stringify($value);      # string
+#
+# JSON values map to Side values: object -> dict, array -> vec, string -> string,
+# number -> int or float, true/false -> bool, null -> None.
+
+fn json_skip_ws [state] {
+    set text = $state["text"];
+    set pos = $state["pos"];
+    set n = len($text);
+    while [ $pos < $n ] {
+        set c = $text[$pos];
+        if [ $c == " " || $c == "\n" || $c == "\r" || $c == "\t" ] {
+            set pos = $pos + 1;
+        } else {
+            break;
+        }
+    }
+    set state["pos"] = $pos;
+    return $pos;
+}
+
+fn json_hex_value [c] {
+    set digits = "0123456789abcdef";
+    return $digits.find($c.lower());
+}
+
+fn json_parse_hex4 [text; pos] {
+    if [ $pos + 4 > len($text) ] {
+        return Err("incomplete \\u escape");
+    }
+    set code = 0;
+    for [ set i in 4 ] {
+        set digit = json_hex_value($text[$pos + $i]);
+        if [ $digit < 0 ] {
+            return Err("invalid \\u escape");
+        }
+        set code = $code * 16 + $digit;
+    }
+    return Ok($code);
+}
+
+fn json_parse_string [state] {
+    set text = $state["text"];
+    set pos = $state["pos"] + 1;
+    set out = "";
+    while [ true ] {
+        if [ $pos >= len($text) ] {
+            return Err("unterminated string");
+        }
+        set c = $text[$pos];
+        if [ $c == "\"" ] {
+            set state["pos"] = $pos + 1;
+            return Ok($out);
+        }
+        if [ $c == "\\" ] {
+            set pos = $pos + 1;
+            if [ $pos >= len($text) ] {
+                return Err("unterminated escape");
+            }
+            set esc = $text[$pos];
+            if [ $esc == "\"" ] {
+                set out = $out + "\"";
+            } elif [ $esc == "\\" ] {
+                set out = $out + "\\";
+            } elif [ $esc == "/" ] {
+                set out = $out + "/";
+            } elif [ $esc == "b" ] {
+                set out = $out + chr(8);
+            } elif [ $esc == "f" ] {
+                set out = $out + chr(12);
+            } elif [ $esc == "n" ] {
+                set out = $out + "\n";
+            } elif [ $esc == "r" ] {
+                set out = $out + "\r";
+            } elif [ $esc == "t" ] {
+                set out = $out + "\t";
+            } elif [ $esc == "u" ] {
+                set hex = json_parse_hex4($text, $pos + 1);
+                if [ hex.is_err() ] {
+                    return $hex;
+                }
+                set out = $out + chr(hex.unwrap());
+                set pos = $pos + 4;
+            } else {
+                return Err("invalid escape \\" + $esc);
+            }
+            set pos = $pos + 1;
+        } else {
+            set out = $out + $c;
+            set pos = $pos + 1;
+        }
+    }
+    return Err("unterminated string");
+}
+
+fn json_parse_number [state] {
+    set text = $state["text"];
+    set pos = $state["pos"];
+    set start = $pos;
+    set n = len($text);
+    while [ $pos < $n ] {
+        set c = $text[$pos];
+        if [ $c == "-" || $c == "+" || $c == "." || $c == "e" || $c == "E" ] {
+            set pos = $pos + 1;
+        } elif [ $c >= "0" && $c <= "9" ] {
+            set pos = $pos + 1;
+        } else {
+            break;
+        }
+    }
+    set raw = "";
+    set i = $start;
+    while [ $i < $pos ] {
+        set raw = $raw + $text[$i];
+        set i = $i + 1;
+    }
+    if [ len($raw) == 0 || $raw == "-" ] {
+        return Err("invalid number");
+    }
+    set state["pos"] = $pos;
+    if [ $raw.contains(".") || $raw.contains("e") || $raw.contains("E") ] {
+        return Ok(float($raw));
+    }
+    return Ok(int($raw));
+}
+
+fn json_parse_literal [state; word; value] {
+    set text = $state["text"];
+    set pos = $state["pos"];
+    if [ $pos + len($word) > len($text) ] {
+        return Err("invalid literal");
+    }
+    for [ set i in len($word) ] {
+        if [ $text[$pos + $i] != $word[$i] ] {
+            return Err("invalid literal");
+        }
+    }
+    set state["pos"] = $pos + len($word);
+    return Ok($value);
+}
+
+fn json_parse_array [state] {
+    set state["pos"] = $state["pos"] + 1;
+    set items = Vec[];
+    json_skip_ws($state);
+    set text = $state["text"];
+    set pos = $state["pos"];
+    if [ $pos < len($text) && $text[$pos] == "]" ] {
+        set state["pos"] = $pos + 1;
+        return Ok($items);
+    }
+    while [ true ] {
+        set value = json_parse_value($state);
+        if [ value.is_err() ] {
+            return $value;
+        }
+        items.append(value.unwrap());
+        json_skip_ws($state);
+        set text = $state["text"];
+        set pos = $state["pos"];
+        if [ $pos >= len($text) ] {
+            return Err("unterminated array");
+        }
+        set c = $text[$pos];
+        if [ $c == "," ] {
+            set state["pos"] = $pos + 1;
+        } elif [ $c == "]" ] {
+            set state["pos"] = $pos + 1;
+            return Ok($items);
+        } else {
+            return Err("expected `,` or `]` in array");
+        }
+    }
+    return Err("unterminated array");
+}
+
+fn json_parse_object [state] {
+    set state["pos"] = $state["pos"] + 1;
+    set map = ();
+    json_skip_ws($state);
+    set text = $state["text"];
+    set pos = $state["pos"];
+    if [ $pos < len($text) && $text[$pos] == "}" ] {
+        set state["pos"] = $pos + 1;
+        return Ok($map);
+    }
+    while [ true ] {
+        json_skip_ws($state);
+        set text = $state["text"];
+        set pos = $state["pos"];
+        if [ $pos >= len($text) || $text[$pos] != "\"" ] {
+            return Err("expected string key in object");
+        }
+        set key = json_parse_string($state);
+        if [ key.is_err() ] {
+            return $key;
+        }
+        json_skip_ws($state);
+        set text = $state["text"];
+        set pos = $state["pos"];
+        if [ $pos >= len($text) || $text[$pos] != ":" ] {
+            return Err("expected `:` after key");
+        }
+        set state["pos"] = $pos + 1;
+        set value = json_parse_value($state);
+        if [ value.is_err() ] {
+            return $value;
+        }
+        set map[key.unwrap()] = value.unwrap();
+        json_skip_ws($state);
+        set text = $state["text"];
+        set pos = $state["pos"];
+        if [ $pos >= len($text) ] {
+            return Err("unterminated object");
+        }
+        set c = $text[$pos];
+        if [ $c == "," ] {
+            set state["pos"] = $pos + 1;
+        } elif [ $c == "}" ] {
+            set state["pos"] = $pos + 1;
+            return Ok($map);
+        } else {
+            return Err("expected `,` or `}` in object");
+        }
+    }
+    return Err("unterminated object");
+}
+
+fn json_parse_value [state] {
+    json_skip_ws($state);
+    set text = $state["text"];
+    set pos = $state["pos"];
+    if [ $pos >= len($text) ] {
+        return Err("unexpected end of JSON");
+    }
+    set c = $text[$pos];
+    if [ $c == "{" ] {
+        return json_parse_object($state);
+    }
+    if [ $c == "[" ] {
+        return json_parse_array($state);
+    }
+    if [ $c == "\"" ] {
+        return json_parse_string($state);
+    }
+    if [ $c == "t" ] {
+        return json_parse_literal($state, "true", true);
+    }
+    if [ $c == "f" ] {
+        return json_parse_literal($state, "false", false);
+    }
+    if [ $c == "n" ] {
+        return json_parse_literal($state, "null", None);
+    }
+    return json_parse_number($state);
+}
+
+fn json_join [parts; separator] {
+    set out = "";
+    set first = true;
+    for [ set part in $parts ] {
+        if [ $first ] {
+            set out = $part;
+            set first = false;
+        } else {
+            set out = $out + $separator + $part;
+        }
+    }
+    return $out;
+}
+
+fn json_escape [text] {
+    set out = $text.replace("\\", "\\\\");
+    set out = $out.replace("\"", "\\\"");
+    set out = $out.replace("\n", "\\n");
+    set out = $out.replace("\r", "\\r");
+    set out = $out.replace("\t", "\\t");
+    return $out;
+}
+
+fn json_stringify_value [value] {
+    set kind = typeof($value);
+    if [ $kind == "null" ] {
+        return "null";
+    }
+    if [ $kind == "bool" ] {
+        return str($value);
+    }
+    if [ $kind == "string" ] {
+        return "\"" + json_escape($value) + "\"";
+    }
+    if [ $kind == "vec" || $kind == "array" ] {
+        set parts = Vec[];
+        for [ set item in $value ] {
+            parts.append(json_stringify_value($item));
+        }
+        return "[" + json_join($parts, ", ") + "]";
+    }
+    if [ $kind == "dict" ] {
+        set parts = Vec[];
+        for [ set key in $value ] {
+            set item = $value[$key];
+            parts.append("\"" + json_escape($key) + "\": " + json_stringify_value($item));
+        }
+        return "{" + json_join($parts, ", ") + "}";
+    }
+    if [ $kind == "option" ] {
+        if [ $value.is_none() ] {
+            return "null";
+        }
+        return json_stringify_value($value.unwrap());
+    }
+    return str($value);
+}
+
+# json_parse(text) -> Result: Ok(value) or Err(message)
+fn json_parse [text] {
+    set state = ("text": $text, "pos": 0);
+    set value = json_parse_value($state);
+    if [ value.is_err() ] {
+        return $value;
+    }
+    json_skip_ws($state);
+    if [ $state["pos"] < len($text) ] {
+        return Err("trailing characters after JSON value");
+    }
+    return $value;
+}
+
+# json_stringify(value) -> string
+fn json_stringify [value] {
+    return json_stringify_value($value);
+}

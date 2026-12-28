@@ -1,0 +1,4 @@
+[package]
+name = "base64"
+version = "0.1.0"
+description = "Base64 encoding and decoding for Side"

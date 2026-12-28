@@ -100,7 +100,10 @@ location = "/web"
     next.add_column(Column::new("Command").style(Style::parse("cyan").unwrap_or_default()));
     next.add_column(Column::new("Description"));
     next.add_row_cells(["side run build", "run script from scripts/main.toml"]);
-    next.add_row_cells(["side run hello -- Alice", "run a .side script task with args"]);
+    next.add_row_cells([
+        "side run hello -- Alice",
+        "run a .side script task with args",
+    ]);
     next.add_row_cells(["side alias add b build", "remember an alias"]);
     next.add_row_cells([
         "side proxy --nginx",

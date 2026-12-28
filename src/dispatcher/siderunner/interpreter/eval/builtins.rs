@@ -38,6 +38,39 @@ impl Interpreter<'_> {
                 check_arity(name, &args, 1, 1, line)?;
                 Ok(Value::Str(args[0].to_text()))
             }
+            "chr" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let code = match &args[0] {
+                    Value::Int(n) => *n,
+                    Value::TypedInt(n, _) => *n as i64,
+                    other => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!("chr expects an int code point, got {}", other.type_name()),
+                        ));
+                    }
+                };
+                let Some(ch) = u32::try_from(code).ok().and_then(char::from_u32) else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("chr: invalid Unicode code point {code}"),
+                    ));
+                };
+                Ok(Value::Str(ch.to_string()))
+            }
+            "ord" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let Value::Str(text) = &args[0] else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("ord expects a string, got {}", args[0].type_name()),
+                    ));
+                };
+                let Some(ch) = text.chars().next() else {
+                    return Err(RuntimeError::new(line, "ord expects a non-empty string"));
+                };
+                Ok(Value::Int(ch as i64))
+            }
             "int" => {
                 check_arity(name, &args, 1, 1, line)?;
                 match &args[0] {

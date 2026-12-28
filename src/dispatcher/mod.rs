@@ -12,6 +12,8 @@ use rich_rust::style::Style;
 mod alias;
 mod bin;
 mod init;
+mod pkg_cmd;
+mod process_cmd;
 mod proxy_cmd;
 pub mod siderunner;
 
@@ -38,6 +40,12 @@ pub fn dispatcher() -> ExitCode {
             dry_run,
             extra_args,
         }) => siderunner::etc::cmd_run(target, *dry_run, extra_args),
+        Some(Commands::Check { target }) => siderunner::etc::cmd_check(target),
+        Some(Commands::Pkg { action }) => pkg_cmd::cmd_pkg(action),
+        Some(Commands::Up { names }) => process_cmd::cmd_up(names),
+        Some(Commands::Ps) => process_cmd::cmd_ps(),
+        Some(Commands::Logs { name, lines }) => process_cmd::cmd_logs(name, *lines),
+        Some(Commands::Down { names }) => process_cmd::cmd_down(names),
         None => {
             print_help();
             return ExitCode::from(0);
@@ -71,6 +79,23 @@ fn print_help() {
     table.add_row_cells(["alias list", "show all remembered aliases"]);
     table.add_row_cells(["alias remove <name>", "remove an alias"]);
     table.add_row_cells(["bin <name> [args...]", "run a binary from bin folder"]);
+    table.add_row_cells([
+        "check <target>",
+        "check a script or task without running it",
+    ]);
+    table.add_row_cells([
+        "pkg add <name> <source>",
+        "install a module into .venv (git url or path)",
+    ]);
+    table.add_row_cells(["pkg list", "show installed packages"]);
+    table.add_row_cells(["pkg remove <name>", "remove a package"]);
+    table.add_row_cells([
+        "up [names...]",
+        "start and supervise processes from scripts/processes.toml",
+    ]);
+    table.add_row_cells(["ps", "show process status"]);
+    table.add_row_cells(["logs <name> [--lines N]", "show the tail of a process log"]);
+    table.add_row_cells(["down [names...]", "stop running processes"]);
     table.add_row_cells([
         "proxy [--nginx | --container]",
         "route traffic with nginx or container TCP proxy",

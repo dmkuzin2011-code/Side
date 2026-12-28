@@ -118,11 +118,11 @@ pub fn execute_with_source(
         {
             functions.insert(
                 name.clone(),
-                Function {
+                Rc::new(Function {
                     params: params.clone(),
                     body: body.clone(),
                     line: *line,
-                },
+                }),
             );
         }
     }
@@ -181,7 +181,7 @@ pub fn execute_with_source(
 struct Interpreter<'a> {
     runner: &'a mut dyn CommandRunner,
     variables: HashMap<String, Value>,
-    functions: HashMap<String, Function>,
+    functions: HashMap<String, Rc<Function>>,
     last_status: Cell<i64>,
     args: Vec<String>,
     source_map: &'a SourceMap,
@@ -628,7 +628,7 @@ impl Interpreter<'_> {
                     ),
                 ));
             }
-            let mut env: HashMap<String, Value> = HashMap::new();
+            let mut env: HashMap<String, Value> = HashMap::with_capacity(function.params.len());
             for (index, param) in function.params.iter().enumerate() {
                 let value = if let Some(value) = args.get(index) {
                     value.clone()

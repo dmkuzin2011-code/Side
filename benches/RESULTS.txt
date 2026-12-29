@@ -1,0 +1,95 @@
+Side vs CPython — benchmark results
+===================================
+
+Date:      2026-12-29
+Platform:  Windows x64, Rust release build (LTO, stripped)
+Side:      dev @ fd46a7d (release 0.1.2), single binary
+Python:    CPython 3.12.2 (C:\Users\user\AppData\Local\Programs\Python\Python312\python.exe)
+Command:   cargo build --release
+           python benches/compare.py --iters 9
+           (or: uv run python benches/compare.py --iters 9)
+
+Method: process startup is measured separately on an empty script and
+subtracted; each workload runs inside one process several times; the table
+shows the median time of one run. Python workloads run at module top level,
+like the Side scripts; wrapping Python code in a function (local variable
+access) makes CPython faster, so those ratios shift to ~2.5-4.5x.
+
+Results (lower is better)
+-------------------------
+
+benchmark               side ms  python ms  side/python
+--------------------------------------------------------
+startup (empty script)    34.30      50.40       0.68x   <-- Side is faster
+arith_loop_50k             3.64       3.19       1.14x
+fib_20                     5.61       1.12       4.99x
+fn_call_10k                2.10       1.17       1.79x
+vec_push_5k                0.73       0.30       2.42x
+dict_set_2k                1.06       0.48       2.24x
+string_build_2k            0.75       0.49       1.51x
+--------------------------------------------------------
+geometric mean (workloads)                       2.09x
+
+
+Side is gradually speeding up
+-----------------------------
+
+The interpreter is a tree-walking AST interpreter, and it has been getting
+faster step by step. Same machine, same benchmarks, four measurement rounds
+(ms per run, cargo bench):
+
+benchmark              baseline   Rc<Function>   interning   + fast hasher
+                       (27.12)    (28.12)        (29.12)     (29.12, current)
+----------------------------------------------------------------------------
+arith_loop_50k           10.44        11.26          4.22          3.59
+fib_20                   34.57        11.38          5.63          5.14
+fn_call_10k               7.91         5.42          2.22          2.08
+vec_push_5k               1.07         1.16          0.59          0.56
+dict_set_2k               1.31         1.42          1.15          1.03
+string_build_2k           1.42         1.36          0.77          0.73
+typed_int_arith_50k      23.71        24.52         11.79         12.35
+
+Overall progress since the first benchmark:
+- fib_20:         34.57 ms -> 5.14 ms   (~6.7x faster)
+- arith_loop_50k: 10.44 ms -> 3.59 ms   (~2.9x faster)
+- fn_call_10k:     7.91 ms -> 2.08 ms   (~3.8x faster)
+- vec_push_5k:     1.07 ms -> 0.56 ms   (~1.9x faster)
+- string_build_2k: 1.42 ms -> 0.73 ms   (~1.9x faster)
+
+What changed:
+1. Functions are stored as Rc<Function> instead of cloning the whole AST on
+   every call; the call environment is pre-sized. fib(20): 34.6 -> 11.4 ms.
+2. Identifiers and string literals are interned once in the parser
+   (Symbol(u32) in the AST, HashMap<Symbol, Value> with an identity hasher);
+   string values are Rc<str>, so cloning a value is an Rc bump. This gave
+   another 2-2.7x on loops, calls and string building.
+3. The interner table uses a fast FNV-1a hasher, which brought parsing back
+   close to its pre-interning speed (parse_1k_stmts: 3.14 -> 3.46 ms).
+
+Compared with CPython, the gap went from ~6-9x on loops/calls (and ~28x on
+fib(20)) to ~1.1-2.5x on loops, calls and collections, ~5x on recursion,
+with a geometric mean of ~2.1x.
+
+
+Where Side already wins
+------------------------
+
+- Startup / short commands: "side run hello.side" takes ~34 ms vs ~50 ms for
+  "python script.py" (1.5x faster on Windows). For automation tasks that
+  spawn processes or do I/O, Side finishes sooner end-to-end.
+- Simple loops are close to parity: arith_loop_50k is only 1.14x slower than
+  CPython, and a 50k-iteration while loop runs in ~3.6 ms.
+- Zero dependencies at runtime: Side is one binary that embeds the .side
+  interpreter, packages (.venv) and the process supervisor (.side) — no
+  virtualenv, no interpreter install, no startup imports.
+
+
+How to reproduce
+----------------
+
+    cargo build --release
+    python benches/compare.py --iters 9
+    python benches/compare.py --iters 15 --side target/release/side --python python3
+
+The Side-only microbenchmarks (including parsing and typed integers) run with
+"cargo bench" (benches/interpreter.rs); see README.md, section Benchmarks.

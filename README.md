@@ -612,6 +612,8 @@ python benches/compare.py --iters 15 --side target/release/side --python python3
 
 Python workloads run at module top level, like the Side scripts; wrapping Python code in a function (local variable access) makes CPython faster, so the ratios shift accordingly.
 
+Latest numbers, progress over time and where Side is already faster than CPython are collected in [`benches/RESULTS.txt`](benches/RESULTS.txt).
+
 ## Contributing
 
 Build from source (Rust stable, edition 2024):

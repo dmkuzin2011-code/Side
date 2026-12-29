@@ -1247,17 +1247,42 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     }
 
     fn parse_postfix(&mut self, mut expr: Expr, line: usize) -> Result<Expr, ParseError> {
-        while matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket)) {
-            self.advance();
-            let index = self.parse_expr()?;
-            self.expect("`]` after the index", |kind| {
-                matches!(kind, TokenKind::RBracket)
-            })?;
-            expr = Expr::Index {
-                line,
-                object: Box::new(expr),
-                index: Box::new(index),
-            };
+        loop {
+            match self.peek().map(|t| &t.kind) {
+                Some(TokenKind::LBracket) => {
+                    self.advance();
+                    let index = self.parse_expr()?;
+                    self.expect("`]` after the index", |kind| {
+                        matches!(kind, TokenKind::RBracket)
+                    })?;
+                    expr = Expr::Index {
+                        line,
+                        object: Box::new(expr),
+                        index: Box::new(index),
+                    };
+                }
+                Some(TokenKind::Word(word)) => {
+                    let Some(method) = word.plain().and_then(|text| text.strip_prefix('.')) else {
+                        break;
+                    };
+                    if !is_ident(method)
+                        || !matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::LParen))
+                    {
+                        break;
+                    }
+                    let method = method.to_string();
+                    self.advance();
+                    self.advance();
+                    let args = self.parse_call_args()?;
+                    expr = Expr::MethodCall {
+                        line,
+                        object: Box::new(expr),
+                        method,
+                        args,
+                    };
+                }
+                _ => break,
+            }
         }
         Ok(expr)
     }

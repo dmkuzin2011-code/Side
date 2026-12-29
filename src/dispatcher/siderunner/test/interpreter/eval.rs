@@ -687,3 +687,23 @@ echo $a $b $c;
     let err = run_program("set x = chr(-1);\n").unwrap_err();
     assert!(err.contains("invalid Unicode code point"), "{err}");
 }
+
+#[test]
+fn method_calls_chain_after_calls_and_indexing() {
+    let calls = run_program(
+        "set r = Err(\"boom\");
+set fallback = r.err().unwrap_or(\"none\");
+echo $fallback;
+set text = \"  hi  \";
+set upper = text.strip().upper();
+echo $upper;
+set second = \"a,b,c\".split(\",\")[1].upper();
+echo $second;
+set data = (\"list\": [10, 20]);
+set item = data[\"list\"][1];
+echo $item;
+",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo boom", "echo HI", "echo B", "echo 20"]);
+}

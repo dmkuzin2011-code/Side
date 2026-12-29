@@ -1,5 +1,6 @@
 mod ast;
 mod eval;
+mod formatter;
 mod lexer;
 mod modules;
 mod parser;
@@ -16,6 +17,7 @@ pub use eval::{
     execute_with_context, execute_with_source,
 };
 #[allow(unused_imports)]
+pub use formatter::{FormatOptions, format_source};
 pub use lexer::{Part, TokenKind, Word, lex};
 #[allow(unused_imports)]
 pub use modules::{PluginSource, SourceLocation, SourceMap, expand_includes, expand_with_plugins};

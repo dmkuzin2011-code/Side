@@ -27,6 +27,7 @@ cargo build                # debug binaries: side and pack
 cargo build --release      # release binaries (LTO, stripped)
 cargo clippy               # lints
 cargo bench                # interpreter benchmarks (release profile)
+side fmt --check           # check formatting of .side files (built binary)
 python benches/compare.py  # same workloads in Side and CPython
 ```
 

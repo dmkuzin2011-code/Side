@@ -47,22 +47,22 @@ Local paths are copied into `.venv/<name>/`, git sources are cloned with `--dept
 
 set payload = json_parse("{\"user\": \"dekavan\", \"roles\": [\"admin\", \"dev\"]}");
 if [ payload.is_err() ] {
-    set message = payload.unwrap_err();
-    echo $message;
+    set message = payload.err().unwrap_or("parse error");
+    print($message);
     exit;
 }
 set data = payload.unwrap();
 set user = $data["user"];
-echo user: $user
+print user: $user
 set encoded = base64_encode($user);
-echo base64: $encoded
+print base64: $encoded
 set parts = url_parse("https://example.com/search?q=side+lang&page=2");
 set info = parts.unwrap();
 set query = $info["query"];
 set q = $query["q"];
-echo q: $q
+print q: $q
 set text = json_stringify($data);
-echo json: $text
+print json: $text
 ```
 
 Output:
@@ -71,7 +71,7 @@ Output:
 user: dekavan
 base64: ZGVrYXZhbg==
 q: side lang
-json: {"active": true, "roles": ["admin", "dev"], "user": "dekavan"}
+json: {"roles": ["admin", "dev"], "user": "dekavan"}
 ```
 
 ## Package layout

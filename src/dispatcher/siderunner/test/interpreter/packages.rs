@@ -1,5 +1,9 @@
 use super::*;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
 fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -23,10 +27,10 @@ fn install_package(dir: &std::path::Path, name: &str) {
 
 fn run_package_program(package: &str, script: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!(
-        "side-package-{package}-test-{}",
-        std::process::id()
+        "side-package-{package}-test-{}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, Ordering::SeqCst)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".venv")).unwrap();
     install_package(&dir, package);
 

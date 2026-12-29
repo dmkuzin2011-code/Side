@@ -57,6 +57,18 @@ pub enum Commands {
     /// Check a script or task without running it (includes, syntax)
     Check { target: String },
 
+    /// Format .side files (indent, spacing, `$` variables per scripts/main.toml)
+    Fmt {
+        /// Files or folders to format (default: every .side file in the project)
+        paths: Vec<String>,
+        /// Check formatting without writing files (exit code 1 when a file differs)
+        #[arg(long)]
+        check: bool,
+        /// Show a diff instead of writing files
+        #[arg(long)]
+        diff: bool,
+    },
+
     /// Manage modules installed into .venv (side.lock)
     Pkg {
         #[command(subcommand)]

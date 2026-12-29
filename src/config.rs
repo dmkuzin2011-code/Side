@@ -34,11 +34,23 @@ pub struct ProjectSettings {
     pub write_on: Option<bool>,
 }
 
+/// `[format]` section of scripts/main.toml; unset fields fall back to the defaults
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormatSettings {
+    /// Write variables with `$` in expressions (`true`) or as plain identifiers (`false`)
+    #[serde(default)]
+    pub dollar: Option<bool>,
+    /// Spaces per indentation level
+    #[serde(default)]
+    pub indent: Option<usize>,
+}
+
 /// Parsed scripts/main.toml: the tasks and the per-project settings
 #[derive(Debug, Clone, Default)]
 pub struct Project {
     pub scripts: HashMap<String, ScriptEntry>,
     pub settings: ProjectSettings,
+    pub format: FormatSettings,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -152,6 +164,8 @@ impl AppConfig {
             script: Vec<ScriptEntry>,
             #[serde(default)]
             settings: ProjectSettings,
+            #[serde(default)]
+            format: FormatSettings,
         }
 
         let parsed: ScriptsToml = toml::from_str(content).map_err(|e| e.to_string())?;
@@ -174,6 +188,7 @@ impl AppConfig {
         Ok(Project {
             scripts,
             settings: parsed.settings,
+            format: parsed.format,
         })
     }
 

@@ -59,6 +59,7 @@ Hello, Side!
 | `side bin <name> [args...]` | Runs a binary from `bin/`. |
 | `side proxy [--nginx \| --container]` | Parses `scripts/proxy.toml`, generates an nginx snippet (`--nginx`, default `scripts/side-proxy.conf`) or runs the built-in TCP proxy (`--container`). |
 | `side check <target>` | Checks a `.side` file or task without running it: includes, syntax and statement count; errors point at the file and line. |
+| `side fmt [paths...] [--check \| --diff]` | Formats `.side` files (indentation, spacing, `$` variables per `[format]` in `scripts/main.toml`); `--check` and `--diff` do not write files. |
 | `side pkg add <name> <source>` / `list` / `remove <name>` | Installs a module from a git URL or a local path into `.venv`, records it in `side.lock`, lists or removes packages. |
 | `side up [names...]` | Starts processes from `scripts/processes.toml` in the foreground and supervises them (restarts per policy, logs, Ctrl+C stops all). |
 | `side ps` | Shows processes from the manifest, whether they are running, their pid and the supervisor status. |
@@ -245,7 +246,7 @@ if [ tasks.contains("build") ] {
 ### Types and operators
 
 - Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`.
-- Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
+- Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. In expressions a variable may be written with or without `$` (`$name` or `name`); the command form (`print $name;`) still requires `$`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
 - Fixed-width types (explicit, used at FFI boundaries): `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`.
@@ -308,7 +309,7 @@ items.append(1); items.append(2);
 items.insert(0, 0);               # also pop, remove, index, extend, clear, reverse, copy
 set d = ("a": 1, "b": 2);         # dict literal; `set d = ();` is an empty dict
 set d["c"] = 3;
-echo $fixed[0] $d["a"] $items[-1];
+print($fixed[0], $d["a"], $items[-1]);
 ```
 
 Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `index`, `clear`, `reverse`, `copy`; dicts — `keys`, `values`, `get`, `contains`, `pop`, `clear`; arrays — `copy`, `to_list`, `reverse`; strings — `upper`, `lower`, `strip`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `find`.
@@ -336,13 +337,13 @@ A function named `main` is reserved: if the script defines it and does not call 
 
 ```side
 match [ safe_div(10, 2) ] {
-    case Ok(value) { print "result:" value; }
-    case Err(error) { print "error:" error; }
+    case Ok(value) { print "result:" $value; }
+    case Err(error) { print "error:" $error; }
     else { print "unexpected"; }
 }
 
 match [ Some(7) ] {
-    case Some(value) { print value; }
+    case Some(value) { print $value; }
     case None { print "nothing"; }
 }
 ```
@@ -360,9 +361,26 @@ Line [2]: index 5 out of range (length 2)
 
 `server.serve` prints the same scoped error for a failing handler (`[SERVE] handler ... failed: ...`) and continues with the next client, so one bad request cannot take the server down.
 
+### Formatter
+
+`side fmt [paths...]` formats `.side` files — by default every `.side` file in the current project (skipping `.venv`, `.side`, `target`, `.git`, `node_modules`, `dist`). It normalizes 4-space indentation, expands one-line blocks to separate lines, puts single spaces around operators and after commas, normalizes `#include` lines and blank lines, preserves comments and string literals, and keeps the code valid: `side check` passes on formatted files. `--check` lists files that would change and exits with code 1 (for CI); `--diff` prints the changed lines without writing.
+
+The `$` sigil is optional in expressions (`$name` and `name` are equivalent there; the command form still requires `$`: `print $name;`). The formatter rewrites code to the style configured in `scripts/main.toml`:
+
+```toml
+[format]
+dollar = true   # true: $name in expressions; false: plain name (command form keeps $)
+indent = 4      # spaces per indentation level
+```
+
 ### Commands and status
 
-`print` is a built-in command (and function) that prints its arguments separated by a space. Any other command name is started as a process; its exit code is available as `$status`, and a non-zero exit code does not stop the script. `$(command args...)` runs a command and captures its trimmed stdout — an integer result becomes an `int`, anything else a string:
+`print` is built into the interpreter in two forms and prints its arguments joined by a space:
+
+- **command form** — a plain line of whitespace-separated words (literals and `$vars`, no expressions or commas): `print "Hello," $name;`;
+- **function form** — a normal call with comma-separated expressions: `print("sum:", $a + $b);` (also usable inside expressions; returns `null`).
+
+There is no `printf`: use string interpolation (`"Hello, $name!"`), `str(x)` + `+`, or several arguments to `print`. Any other command name is started as a process; its exit code is available as `$status`, and a non-zero exit code does not stop the script. `$(command args...)` runs a command and captures its trimmed stdout — an integer result becomes an `int`, anything else a string:
 
 ```side
 set running = $(pgrep -c -f "tail -f /workspace/work/keep.txt");

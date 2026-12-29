@@ -11,6 +11,7 @@ use rich_rust::style::Style;
 
 mod alias;
 mod bin;
+mod fmt_cmd;
 mod init;
 mod pkg_cmd;
 mod plugin_cmd;
@@ -42,6 +43,7 @@ pub fn dispatcher() -> ExitCode {
             extra_args,
         }) => siderunner::etc::cmd_run(target, *dry_run, extra_args),
         Some(Commands::Check { target }) => siderunner::etc::cmd_check(target),
+        Some(Commands::Fmt { paths, check, diff }) => fmt_cmd::cmd_fmt(paths, *check, *diff),
         Some(Commands::Pkg { action }) => pkg_cmd::cmd_pkg(action),
         Some(Commands::Up { names }) => process_cmd::cmd_up(names),
         Some(Commands::Ps) => process_cmd::cmd_ps(),
@@ -100,6 +102,10 @@ fn print_help() {
     table.add_row_cells(["down [names...]", "stop running processes"]);
     table.add_row_cells(["plugin list", "list plugins from plugins/ and the global folder"]);
     table.add_row_cells(["plugin new <name>", "create a plugin in plugins/<name>"]);
+    table.add_row_cells([
+        "fmt [paths...] [--check | --diff]",
+        "format .side files (indent, spacing, $ variables)",
+    ]);
     table.add_row_cells([
         "proxy [--nginx | --container]",
         "route traffic with nginx or container TCP proxy",

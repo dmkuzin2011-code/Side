@@ -34,6 +34,10 @@ pub fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
         let example = r#"[settings]
 write_on = false
 
+[format]
+dollar = true
+indent = 4
+
 [[script]]
 name = "build"
 bin = "cargo"

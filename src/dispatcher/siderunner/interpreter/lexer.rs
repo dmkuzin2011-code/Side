@@ -180,8 +180,9 @@ fn lex_word(
                     }
                 }
                 // a colon right after the closing quote starts a separate token,
-                // so dict literals like ("key": value) work without spaces
-                if chars.peek() == Some(&':') {
+                // so dict literals like ("key": value) work without spaces;
+                // a dot starts a method call on the literal: "a,b".split(",")
+                if matches!(chars.peek(), Some(':') | Some('.')) {
                     break;
                 }
             }
@@ -222,7 +223,7 @@ fn lex_word(
                         None => return Err(unclosed(line)),
                     }
                 }
-                if chars.peek() == Some(&':') {
+                if matches!(chars.peek(), Some(':') | Some('.')) {
                     break;
                 }
             }

@@ -4,6 +4,7 @@ mod automation;
 mod entry;
 mod errors;
 mod eval;
+mod format;
 mod hooks;
 mod packages;
 mod stdlib;

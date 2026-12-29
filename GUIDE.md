@@ -15,6 +15,7 @@ Side is a single Rust binary (`side`) plus a small packaging helper (`pack`). Sc
 | `src/config.rs` | project config (`scripts/main.toml`, `proxy.toml`), aliases, config dirs (`AppConfig`) |
 | `src/dispatcher/mod.rs` | command dispatch and `print_help()` table |
 | `src/dispatcher/init.rs` | `side init` (`scripts/`, `bin/`, `plugins/`) |
+| `src/dispatcher/fmt_cmd.rs` | `side fmt` command (file discovery, `--check`, `--diff`) |
 | `src/dispatcher/alias.rs`, `bin.rs`, `proxy_cmd.rs` | aliases, `bin/` runner, nginx/container proxy |
 | `src/dispatcher/pkg_cmd.rs` | `side pkg add/list/remove` |
 | `src/dispatcher/process_cmd.rs` | `side up/ps/logs/down` |
@@ -25,6 +26,7 @@ Side is a single Rust binary (`side`) plus a small packaging helper (`pack`). Sc
 | `.../interpreter/lexer.rs` | tokens and literals |
 | `.../interpreter/ast.rs` | `Expr` / `Stmt` / `Program` |
 | `.../interpreter/parser.rs` | parser (interned `Symbol`s, `ParseError` with line) |
+| `.../interpreter/formatter.rs` | token-based source formatter used by `side fmt` (`FormatOptions`: `dollar`, `indent`) |
 | `.../interpreter/value.rs` | runtime `Value`, fixed-width integer kinds |
 | `.../interpreter/eval/mod.rs` | evaluator, scopes, calls, `fn main`, plugin hooks (`execute_with_context`, `call_hook`) |
 | `.../interpreter/eval/builtins.rs` | built-in functions and `std::` module functions (`File`, `native::load`, `net::listen`, …) |
@@ -217,6 +219,7 @@ Line [2]: index 5 out of range (length 2)
 ```
 
 - `side check script.side` parses includes, plugins and syntax without running anything; errors point at `file:line:column`.
+- `side fmt [paths...]` formats `.side` files (indentation, spacing, `$` sigil per `[format]` in `scripts/main.toml`); `side fmt --check` fails when a file would change, `--diff` prints changes. Variables in expressions may be written with or without `$`; the command form (`print $name;`) still requires `$`.
 - `side run script.side --dry-run` prints the command trace without running commands.
 - `[settings] write_on = true` in `scripts/main.toml` prints the command trace for a project.
 
@@ -532,6 +535,7 @@ Compile with `gcc -shared -fPIC math.c -o libmath.so` (Linux), `clang -dynamicli
 | New std module function | Rust implementation in `stdlib/*.rs` if it needs OS/tokio, register the name in `eval/builtins.rs`, add the module to `STD_MODULES` in `modules.rs`, tests |
 | New syntax | `lexer.rs` → `ast.rs` → `parser.rs` → `eval/mod.rs` (and `ops.rs`/`methods.rs`) → tests → `README.md` |
 | New CLI command | `args.rs` (`Commands` + sub-enum if needed) → `dispatcher/mod.rs` (match arm + `print_help` row) → new `src/dispatcher/<name>_cmd.rs` → tests |
+| Formatter rule | `interpreter/formatter.rs` (`tokenize_line`, `render_expression`, `normalize_word`, `format_source`), tests in `test/interpreter/format.rs`, `README.md` (Formatter) |
 | New package | `packages/<name>/{side.toml,<name>.side}`, test in `test/interpreter/packages.rs`, `packages/README.md`, `CONTRIBUTING.md` |
 | New plugin feature | `src/plugins.rs`, `plugin_cmd.rs`, hooks in `eval/mod.rs` (`call_hook`), tests in `src/plugins.rs` and `test/interpreter/hooks.rs`, `README.md` |
 | Process supervisor | `src/processes.rs`, `dispatcher/process_cmd.rs`, `scripts/processes.toml` schema in `README.md` |

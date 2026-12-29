@@ -35,7 +35,7 @@ fn json_package_parses_and_stringifies() {
     let script = r#"
 set value = json_parse("{\"name\": \"side\", \"nested\": {\"ok\": false}, \"tags\": [1, 2.5, true, null]}");
 if [ value.is_err() ] {
-    set message = "parse error: " + value.unwrap_err();
+    set message = "parse error: " + value.err().unwrap_or("parse error");
     echo $message;
     exit;
 }
@@ -83,7 +83,7 @@ fn json_package_handles_escapes_and_empty_containers() {
     let script = r#"
 set value = json_parse("{\"text\": \"line\\nquote\\\"slash\\\\tab\\t\", \"empty_list\": [], \"empty_map\": {}, \"unicode\": \"\\u0041\"}");
 if [ value.is_err() ] {
-    set message = "parse error: " + value.unwrap_err();
+    set message = "parse error: " + value.err().unwrap_or("parse error");
     echo $message;
     exit;
 }
@@ -117,7 +117,7 @@ fn url_package_parses_and_encodes() {
     let script = r#"
 set parts = url_parse("https://user:pass@example.com:8080/a/b?x=1&y=hello+world#top");
 if [ parts.is_err() ] {
-    set message = parts.unwrap_err();
+    set message = parts.err().unwrap_or("parse error");
     echo $message;
     exit;
 }

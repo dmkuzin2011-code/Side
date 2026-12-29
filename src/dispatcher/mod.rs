@@ -19,12 +19,55 @@ mod process_cmd;
 mod proxy_cmd;
 pub mod siderunner;
 
-pub(crate) static CONSOLE: LazyLock<Console> = LazyLock::new(Console::new);
+pub(crate) static CONSOLE: LazyLock<Console> = LazyLock::new(create_console);
+
+/// Builds the shared console: automatic repr highlighting is disabled (it used to
+/// color numbers inside plain messages such as the version string) and on Windows
+/// ANSI is only emitted when virtual terminal processing could be enabled, so
+/// legacy consoles never show raw escape sequences.
+fn create_console() -> Console {
+    let mut builder = Console::builder().highlight(false);
+    #[cfg(windows)]
+    if !enable_virtual_terminal() {
+        builder = builder.force_terminal(false);
+    }
+    builder.build()
+}
+
+#[cfg(windows)]
+fn enable_virtual_terminal() -> bool {
+    use std::os::raw::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
+    }
+
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if handle.is_null() || handle as isize == -1 {
+            return false;
+        }
+        let mut mode = 0u32;
+        if GetConsoleMode(handle, &mut mode) == 0 {
+            return false;
+        }
+        if mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 {
+            return true;
+        }
+        SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+    }
+}
 
 pub fn dispatcher() -> ExitCode {
     if ARGS.version {
         let ver: &str = option_env!("GIT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
-        CONSOLE.print(&format!("side {ver}"));
+        println!("side {ver}");
         return ExitCode::from(0);
     }
 

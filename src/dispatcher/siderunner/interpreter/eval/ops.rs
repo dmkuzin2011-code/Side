@@ -8,8 +8,8 @@ use super::RuntimeError;
 
 pub(super) fn result_value(result: Result<String, String>) -> Value {
     match result {
-        Ok(body) => Value::Result(Rc::new(StdResult::Ok(Value::Str(body)))),
-        Err(error) => Value::Result(Rc::new(StdResult::Err(Value::Str(error)))),
+        Ok(body) => Value::Result(Rc::new(StdResult::Ok(Value::Str(body.into())))),
+        Err(error) => Value::Result(Rc::new(StdResult::Err(Value::Str(error.into())))),
     }
 }
 
@@ -85,7 +85,7 @@ pub(super) fn index_get(object: &Value, index: &Value, line: usize) -> Result<Va
                 ));
             };
             map.borrow()
-                .get(key)
+                .get(&**key)
                 .cloned()
                 .ok_or_else(|| RuntimeError::new(line, format!("key `{key}` not found")))
         }
@@ -98,7 +98,7 @@ pub(super) fn index_get(object: &Value, index: &Value, line: usize) -> Result<Va
             };
             let chars: Vec<char> = text.chars().collect();
             let position = normalize_index(*index, chars.len(), line)?;
-            Ok(Value::Str(chars[position].to_string()))
+            Ok(Value::Str(chars[position].to_string().into()))
         }
         other => Err(RuntimeError::new(
             line,
@@ -137,7 +137,7 @@ pub(super) fn index_set(
                     format!("dict keys must be strings, got {}", index.type_name()),
                 ));
             };
-            map.borrow_mut().insert(key, value);
+            map.borrow_mut().insert(key.to_string(), value);
             Ok(())
         }
         Value::Str(_) => Err(RuntimeError::new(line, "strings are immutable")),
@@ -274,7 +274,12 @@ pub(super) fn apply_binary(
         BinaryOp::Eq => Ok(Value::Bool(values_equal(&left, &right))),
         BinaryOp::NotEq => Ok(Value::Bool(!values_equal(&left, &right))),
         BinaryOp::Add => match (&left, &right) {
-            (Value::Str(a), Value::Str(b)) => Ok(Value::Str(format!("{a}{b}"))),
+            (Value::Str(a), Value::Str(b)) => {
+                let mut out = String::with_capacity(a.len() + b.len());
+                out.push_str(a);
+                out.push_str(b);
+                Ok(Value::Str(out.into()))
+            }
             (Value::List(a), Value::List(b)) => {
                 let mut items = a.borrow().clone();
                 items.extend(b.borrow().iter().cloned());

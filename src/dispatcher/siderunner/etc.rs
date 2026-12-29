@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::{CONSOLE, ensure_initialized};
-use super::interpreter::{expand_includes, parse};
+use super::interpreter::{expand_with_plugins, parse};
+use crate::plugins;
 use super::run::run_script_file;
 use crate::config::{AppConfig, CONFIG};
 use rich_rust::markup::escape;
@@ -182,7 +183,8 @@ pub fn check_script_file(path: &str) -> Result<CheckReport, String> {
     let base_dir = Path::new(path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
-    let mut expanded = expand_includes(&content, base_dir)
+    let plugin_sources = plugins::load_sources();
+    let mut expanded = expand_with_plugins(&content, base_dir, &plugin_sources)
         .map_err(|error| format!("{path}:{}: {}", error.line, error.message))?;
     expanded.map.main_file = Some(path.to_string());
     let program = parse(&expanded.source).map_err(|error| {
@@ -194,7 +196,7 @@ pub fn check_script_file(path: &str) -> Result<CheckReport, String> {
     })?;
     Ok(CheckReport {
         path: path.to_string(),
-        statements: program.len(),
+        statements: program.stmts.len(),
     })
 }
 

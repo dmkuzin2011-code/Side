@@ -76,6 +76,10 @@ To contribute a package:
 
 See [`packages/README.md`](packages/README.md) for the full package list, usage examples and conventions.
 
+## Plugins
+
+Plugins live in `plugins/` of a project (or the global plugins folder) and are loaded automatically into every script. Create a scaffold with `side plugin new <name>`: it writes `plugins/<name>/side.toml` and `plugins/<name>/<name>.side` with an example function and the three hooks (`hook_before_run`, `hook_after_run`, `hook_on_error`). Plugin code is ordinary `.side`, prepended before the script with a source map, so errors point at the plugin file. The implementation is in `src/plugins.rs`, `src/dispatcher/plugin_cmd.rs` and the hook runner in `src/dispatcher/siderunner/interpreter/eval/mod.rs`; see [README.md](README.md#plugins) for the context dict and examples.
+
 ## Tests and checks
 
 - Every pull request must keep `cargo test` green.

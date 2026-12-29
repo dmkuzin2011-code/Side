@@ -10,7 +10,7 @@
 
 Side is an automation tool and an embedded scripting language (`.side`) in a single binary. It runs shell-like commands, talks to the network (TCP, HTTP, async requests), loads native libraries (`.dll` / `.so` / `.dylib`) and ships its own TCP proxy.
 
-[Preview](#preview) · [Quick start](#quick-start) · [Commands](#commands) · [Tasks and aliases](#tasks-and-aliases) · [Language](#side-language) · [Standard library](#standard-library) · [Docker](#docker) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
+[Preview](#preview) · [Quick start](#quick-start) · [Commands](#commands) · [Plugins](#plugins) · [Tasks and aliases](#tasks-and-aliases) · [Language](#side-language) · [Standard library](#standard-library) · [Docker](#docker) · [Benchmarks](#benchmarks) · [Contributing](CONTRIBUTING.md)
 
 ## Preview
 
@@ -53,7 +53,7 @@ Hello, Side!
 
 | Command | Behavior |
 | --- | --- |
-| `side init` | Creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`) and `bin/` in the current directory. |
+| `side init` | Creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`), `bin/` and `plugins/` in the current directory. |
 | `side run <target> [--dry-run] [-- <args...>]` | Runs a `.side` file, a task from `scripts/main.toml` or an alias chain; extra arguments are passed to the script as `$args`. |
 | `side alias add <name> <target>` / `list` / `remove <name>` | Manages global aliases stored in the system config folder (`aliases.toml`). |
 | `side bin <name> [args...]` | Runs a binary from `bin/`. |
@@ -64,6 +64,8 @@ Hello, Side!
 | `side ps` | Shows processes from the manifest, whether they are running, their pid and the supervisor status. |
 | `side logs <name> [--lines N]` | Shows the tail of a process log (`.side/logs/<name>.log`). |
 | `side down [names...]` | Stops the supervisor and running processes. |
+| `side plugin list` | Lists plugins from `plugins/` and the global plugins folder. |
+| `side plugin new <name>` | Creates `plugins/<name>/side.toml` and `plugins/<name>/<name>.side`. |
 | `side -v` / `--version` | Prints the version. |
 
 `pack` bundles the release binaries (and `scripts/` if present) into a zip archive:
@@ -122,6 +124,74 @@ starting
 ```
 
 State lives in `.side/` (`pids/`, `logs/`, `supervisor.pid`, `stop`); add `.side/` to `.gitignore`.
+
+## Plugins
+
+Plugins extend Side without rebuilding it: their functions are loaded into every script, and their hooks run around each script or task. A plugin is a folder in `plugins/` (next to `scripts/`) or in the global plugins folder (`~/.config/side/plugins`, or `$SIDE_HOME/plugins`):
+
+```sh
+side plugin new docker          # creates plugins/docker/side.toml and plugins/docker/docker.side
+side plugin list                # name, version, scope and entry of every plugin
+```
+
+```
+plugins/
+  docker/
+    side.toml                   # [plugin] name, version, description
+    docker.side                 # entry: functions and hooks
+```
+
+```toml
+[plugin]
+name = "docker"
+version = "0.1.0"
+description = "docker helpers"
+```
+
+`docker.side` defines ordinary `.side` functions — they become available in every script, so prefix them with the plugin name to avoid clashes — and optional hooks:
+
+```side
+fn docker_ps [] {
+    return $(docker ps -q);
+}
+
+fn hook_before_run [ctx] {
+    set target = $ctx["target"];
+    print("[docker] running $target");
+}
+
+fn hook_after_run [ctx] {
+    set status = $ctx["status"];
+    print("[docker] finished with status $status");
+}
+
+fn hook_on_error [ctx] {
+    set error = $ctx["error"];
+    if [ error.is_some() ] {
+        set message = error.unwrap();
+        print("[docker] error: $message");
+    }
+}
+```
+
+Hooks receive one `ctx` dict:
+
+| Key | Meaning |
+| --- | --- |
+| `event` | `hook_before_run`, `hook_after_run` or `hook_on_error` |
+| `command` | `run` for scripts and tasks |
+| `target` | script path or task name |
+| `args` | `Vec` of extra arguments |
+| `project` | current directory |
+| `status` | exit code: `0` on success, `1` on failure (after/on_error) |
+| `error` | `Some(message)` on failure, `None` on success (after/on_error) |
+
+- `hook_before_run` runs before the script body; an error in the hook stops the run.
+- `hook_after_run` runs after the script (and its `main`) finishes, on success and on failure.
+- `hook_on_error` runs when the script fails with a runtime error.
+- `side check` loads plugins too, so plugin syntax errors are reported with the plugin file and line.
+- A plugin can be a single `plugins/<name>.side` file instead of a folder; a project plugin shadows a global plugin with the same name.
+- Errors inside plugin code point at the plugin file (`plugins/docker/docker.side:12`).
 
 ## Tasks and aliases
 

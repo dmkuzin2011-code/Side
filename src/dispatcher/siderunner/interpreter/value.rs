@@ -88,7 +88,7 @@ pub enum Value {
     TypedInt(i128, IntKind),
     /// Single-precision float, produced by `float32(…)` or FFI calls
     Float32(f32),
-    Str(String),
+    Str(Rc<str>),
     Bool(bool),
     Null,
     Array(Rc<RefCell<Vec<Value>>>),
@@ -210,7 +210,7 @@ impl Value {
             Value::Float(f) => format_float(*f),
             Value::Float32(f) => format_float(*f as f64),
             Value::TypedInt(n, _) => n.to_string(),
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".into(),
             Value::Array(items) | Value::List(items) => format_items(&items.borrow()),

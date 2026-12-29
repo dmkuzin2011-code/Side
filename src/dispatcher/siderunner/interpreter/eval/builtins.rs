@@ -36,7 +36,7 @@ impl Interpreter<'_> {
             }
             "str" => {
                 check_arity(name, &args, 1, 1, line)?;
-                Ok(Value::Str(args[0].to_text()))
+                Ok(Value::Str(args[0].to_text().into()))
             }
             "chr" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -56,7 +56,7 @@ impl Interpreter<'_> {
                         format!("chr: invalid Unicode code point {code}"),
                     ));
                 };
-                Ok(Value::Str(ch.to_string()))
+                Ok(Value::Str(ch.to_string().into()))
             }
             "ord" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -113,7 +113,7 @@ impl Interpreter<'_> {
             }
             "typeof" => {
                 check_arity(name, &args, 1, 1, line)?;
-                Ok(Value::Str(args[0].type_name().to_string()))
+                Ok(Value::Str(args[0].type_name().into()))
             }
             "Ok" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -137,7 +137,7 @@ impl Interpreter<'_> {
                 };
                 let mode = match args.get(1) {
                     None => FileMode::ReadWrite,
-                    Some(Value::Str(mode)) => match mode.as_str() {
+                    Some(Value::Str(mode)) => match &**mode {
                         "r" => FileMode::Read,
                         "w" => FileMode::Write,
                         "a" => FileMode::Append,
@@ -157,7 +157,7 @@ impl Interpreter<'_> {
                     }
                 };
                 Ok(Value::File(Rc::new(RefCell::new(FileHandle {
-                    path: PathBuf::from(path),
+                    path: PathBuf::from(&**path),
                     mode,
                     closed: false,
                     started: false,
@@ -172,7 +172,7 @@ impl Interpreter<'_> {
                     ));
                 };
                 Ok(Value::Option(Rc::new(
-                    std::env::var(key).ok().map(Value::Str),
+                    std::env::var(&**key).ok().map(|value| Value::Str(value.into())),
                 )))
             }
             "env_or" => {
@@ -181,7 +181,9 @@ impl Interpreter<'_> {
                     return Err(RuntimeError::new(line, "env_or expects two strings"));
                 };
                 Ok(Value::Str(
-                    std::env::var(key).unwrap_or_else(|_| default.clone()),
+                    std::env::var(&**key)
+                        .unwrap_or_else(|_| default.to_string())
+                        .into(),
                 ))
             }
             "spawn" => {
@@ -192,7 +194,7 @@ impl Interpreter<'_> {
                         format!("spawn expects a command name, got {}", args[0].type_name()),
                     ));
                 };
-                let mut command = Command::new(program);
+                let mut command = Command::new(&**program);
                 match args.get(1) {
                     None => {}
                     Some(Value::List(items)) | Some(Value::Array(items)) => {
@@ -206,7 +208,7 @@ impl Interpreter<'_> {
                                     ),
                                 ));
                             };
-                            command.arg(arg);
+                            command.arg(&**arg);
                         }
                     }
                     Some(other) => {
@@ -243,12 +245,12 @@ impl Interpreter<'_> {
                     "regex_find" => Ok(Value::Option(Rc::new(
                         regex
                             .find(text)
-                            .map(|matched| Value::Str(matched.as_str().to_string())),
+                            .map(|matched| Value::Str(matched.as_str().into())),
                     ))),
                     "regex_find_all" => {
                         let found: Vec<Value> = regex
                             .find_iter(text)
-                            .map(|matched| Value::Str(matched.as_str().to_string()))
+                            .map(|matched| Value::Str(matched.as_str().into()))
                             .collect();
                         Ok(Value::List(Rc::new(RefCell::new(found))))
                     }
@@ -260,7 +262,10 @@ impl Interpreter<'_> {
                             ));
                         };
                         Ok(Value::Str(
-                            regex.replace_all(text, replacement.as_str()).into_owned(),
+                            regex
+                                .replace_all(&**text, &**replacement)
+                                .into_owned()
+                                .into(),
                         ))
                     }
                 }
@@ -324,11 +329,11 @@ impl Interpreter<'_> {
                 let parsed = http::parse_request(text)
                     .map_err(|message| RuntimeError::new(line, message))?;
                 let mut map = BTreeMap::new();
-                map.insert("method".to_string(), Value::Str(parsed.method));
-                map.insert("path".to_string(), Value::Str(parsed.path));
-                map.insert("version".to_string(), Value::Str(parsed.version));
+                map.insert("method".to_string(), Value::Str(parsed.method.into()));
+                map.insert("path".to_string(), Value::Str(parsed.path.into()));
+                map.insert("version".to_string(), Value::Str(parsed.version.into()));
                 map.insert("headers".to_string(), headers_dict(parsed.headers));
-                map.insert("body".to_string(), Value::Str(parsed.body));
+                map.insert("body".to_string(), Value::Str(parsed.body.into()));
                 Ok(Value::Dict(Rc::new(RefCell::new(map))))
             }
             "http::response" => {
@@ -359,7 +364,7 @@ impl Interpreter<'_> {
                 };
                 let content_type = match args.get(2) {
                     None | Some(Value::Null) => String::new(),
-                    Some(Value::Str(text)) => text.clone(),
+                    Some(Value::Str(text)) => text.to_string(),
                     Some(other) => {
                         return Err(RuntimeError::new(
                             line,
@@ -370,11 +375,9 @@ impl Interpreter<'_> {
                         ));
                     }
                 };
-                Ok(Value::Str(http::build_response(
-                    status as u16,
-                    body,
-                    &content_type,
-                )))
+                Ok(Value::Str(
+                    http::build_response(status as u16, body, &content_type).into(),
+                ))
             }
             "http::read_request" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -391,11 +394,11 @@ impl Interpreter<'_> {
                     .map_err(|message| RuntimeError::new(line, message))?;
                 let value = request.map(|parsed| {
                     let mut map = BTreeMap::new();
-                    map.insert("method".to_string(), Value::Str(parsed.method));
-                    map.insert("path".to_string(), Value::Str(parsed.path));
-                    map.insert("version".to_string(), Value::Str(parsed.version));
+                    map.insert("method".to_string(), Value::Str(parsed.method.into()));
+                    map.insert("path".to_string(), Value::Str(parsed.path.into()));
+                    map.insert("version".to_string(), Value::Str(parsed.version.into()));
                     map.insert("headers".to_string(), headers_dict(parsed.headers));
-                    map.insert("body".to_string(), Value::Str(parsed.body));
+                    map.insert("body".to_string(), Value::Str(parsed.body.into()));
                     Value::Dict(Rc::new(RefCell::new(map)))
                 });
                 Ok(Value::Option(Rc::new(value)))
@@ -441,7 +444,7 @@ impl Interpreter<'_> {
                 let body = match args.get(3) {
                     None => None,
                     Some(value) if is_absent(value) => None,
-                    Some(Value::Str(text)) => Some(text.clone()),
+                    Some(Value::Str(text)) => Some(text.to_string()),
                     Some(other) => {
                         return Err(RuntimeError::new(
                             line,
@@ -471,10 +474,10 @@ impl Interpreter<'_> {
                         let mut map = BTreeMap::new();
                         map.insert("status".to_string(), Value::Int(response.status as i64));
                         map.insert("headers".to_string(), headers_dict(response.headers));
-                        map.insert("body".to_string(), Value::Str(response.body));
+                        map.insert("body".to_string(), Value::Str(response.body.into()));
                         StdResult::Ok(Value::Dict(Rc::new(RefCell::new(map))))
                     }
-                    Err(message) => StdResult::Err(Value::Str(message)),
+                    Err(message) => StdResult::Err(Value::Str(message.into())),
                 };
                 Ok(Value::Result(Rc::new(result)))
             }
@@ -506,7 +509,7 @@ impl Interpreter<'_> {
                                     ),
                                 ));
                             };
-                            urls.push(url.clone());
+                            urls.push(url.to_string());
                         }
                         urls
                     }
@@ -535,10 +538,10 @@ impl Interpreter<'_> {
                 let dir = std::env::current_dir()
                     .map_err(|e| RuntimeError::new(line, format!("current_dir: {e}")))?;
                 let mut map = BTreeMap::new();
-                map.insert("dir".to_string(), Value::Str(dir.display().to_string()));
+                map.insert("dir".to_string(), Value::Str(dir.display().to_string().into()));
                 map.insert(
                     "scripts".to_string(),
-                    Value::Str(AppConfig::scripts_dir().display().to_string()),
+                    Value::Str(AppConfig::scripts_dir().display().to_string().into()),
                 );
                 map.insert("tasks".to_string(), tasks_dict(line)?);
                 Ok(Value::Dict(Rc::new(RefCell::new(map))))
@@ -568,7 +571,7 @@ impl Interpreter<'_> {
                                     ),
                                 ));
                             };
-                            values.push(text.clone());
+                            values.push(text.to_string());
                         }
                         values
                     }
@@ -582,7 +585,7 @@ impl Interpreter<'_> {
                         ));
                     }
                 };
-                let code = etc::run_named_task(task, &extra)
+                let code = etc::run_named_task(&**task, &extra)
                     .map_err(|message| RuntimeError::new(line, message))?;
                 Ok(Value::Int(code as i64))
             }
@@ -597,7 +600,7 @@ impl Interpreter<'_> {
 fn headers_dict(headers: Vec<(String, String)>) -> Value {
     let map: BTreeMap<String, Value> = headers
         .into_iter()
-        .map(|(name, value)| (name, Value::Str(value)))
+        .map(|(name, value)| (name, Value::Str(value.into())))
         .collect();
     Value::Dict(Rc::new(RefCell::new(map)))
 }
@@ -665,16 +668,16 @@ fn tasks_dict(line: usize) -> Result<Value, RuntimeError> {
 fn task_dict(entry: &ScriptEntry) -> Value {
     let mut map = BTreeMap::new();
     if let Some(bin) = &entry.bin {
-        map.insert("bin".to_string(), Value::Str(bin.clone()));
+        map.insert("bin".to_string(), Value::Str(bin.clone().into()));
     }
     if let Some(file) = &entry.file {
         map.insert(
             "file".to_string(),
-            Value::Str(file.to_string_lossy().into_owned()),
+            Value::Str(file.to_string_lossy().into_owned().into()),
         );
     }
     if let Some(args) = &entry.args {
-        let items: Vec<Value> = args.iter().cloned().map(Value::Str).collect();
+        let items: Vec<Value> = args.iter().map(|arg| Value::Str(arg.clone().into())).collect();
         map.insert(
             "args".to_string(),
             Value::List(Rc::new(RefCell::new(items))),

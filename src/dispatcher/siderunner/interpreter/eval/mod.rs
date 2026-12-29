@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -9,10 +10,38 @@ use std::rc::Rc;
 
 use regex::Regex;
 
-use super::ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
+use super::ast::{BinaryOp, Expr, Interner, LValue, Param, Pattern, Program, Stmt, Symbol, UnaryOp};
 use super::lexer::Part;
 use super::modules::SourceMap;
 use super::value::{FileHandle, FileMode, StdResult, Value};
+
+/// Identity-style hasher for interned symbols: avoids SipHash on every variable access
+#[derive(Default)]
+struct SymbolHasher(u64);
+
+impl Hasher for SymbolHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = self.0;
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        }
+        self.0 = hash;
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.0 = (u64::from(value) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    }
+}
+
+type SymbolMap<V> = HashMap<Symbol, V, BuildHasherDefault<SymbolHasher>>;
+
+fn new_symbol_map<V>(capacity: usize) -> SymbolMap<V> {
+    SymbolMap::with_capacity_and_hasher(capacity, BuildHasherDefault::default())
+}
 
 /// One scope an error passed through: the function it happened in and its line
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,13 +115,13 @@ struct Function {
 }
 
 #[allow(dead_code)]
-pub fn execute(program: &[Stmt], runner: &mut dyn CommandRunner) -> Result<(), RuntimeError> {
+pub fn execute(program: &Program, runner: &mut dyn CommandRunner) -> Result<(), RuntimeError> {
     execute_with_args(program, runner, &[])
 }
 
 /// Executes a program with script arguments exposed as `$args`
 pub fn execute_with_args(
-    program: &[Stmt],
+    program: &Program,
     runner: &mut dyn CommandRunner,
     args: &[String],
 ) -> Result<(), RuntimeError> {
@@ -100,15 +129,34 @@ pub fn execute_with_args(
     execute_with_source(program, runner, args, &map)
 }
 
+/// Context passed to plugin hooks (`hook_before_run`, `hook_after_run`, `hook_on_error`)
+#[derive(Debug, Clone, Default)]
+pub struct RunContext {
+    pub command: String,
+    pub target: String,
+    pub project_dir: Option<String>,
+}
+
 /// Executes a program and maps error lines back to files through `source_map`
 pub fn execute_with_source(
-    program: &[Stmt],
+    program: &Program,
     runner: &mut dyn CommandRunner,
     args: &[String],
     source_map: &SourceMap,
 ) -> Result<(), RuntimeError> {
-    let mut functions = HashMap::new();
-    for stmt in program {
+    execute_with_context(program, runner, args, source_map, None)
+}
+
+/// Executes a program with plugin hooks around it
+pub fn execute_with_context(
+    program: &Program,
+    runner: &mut dyn CommandRunner,
+    args: &[String],
+    source_map: &SourceMap,
+    context: Option<&RunContext>,
+) -> Result<(), RuntimeError> {
+    let mut functions: SymbolMap<Rc<Function>> = SymbolMap::default();
+    for stmt in &program.stmts {
         if let Stmt::Function {
             line,
             name,
@@ -117,7 +165,7 @@ pub fn execute_with_source(
         } = stmt
         {
             functions.insert(
-                name.clone(),
+                *name,
                 Rc::new(Function {
                     params: params.clone(),
                     body: body.clone(),
@@ -127,27 +175,48 @@ pub fn execute_with_source(
         }
     }
 
+    let interner = &program.interner;
+    let strings: Vec<Rc<str>> = interner
+        .names()
+        .iter()
+        .map(|name| Rc::from(name.as_str()))
+        .collect();
     let mut interpreter = Interpreter {
         runner,
-        variables: HashMap::new(),
+        variables: SymbolMap::default(),
         functions,
         last_status: Cell::new(0),
         args: args.to_vec(),
         source_map,
         call_stack: Vec::new(),
         called_main: false,
+        interner,
+        strings,
+        status_sym: interner.lookup("status"),
+        none_sym: interner.lookup("None"),
+        args_sym: interner.lookup("args"),
+        main_sym: interner.lookup("main"),
     };
-    let outcome = interpreter.exec_block(program);
+    if let Some(context) = context {
+        interpreter.call_hook("hook_before_run", context, 0, None)?;
+    }
+    let outcome = interpreter.exec_block(&program.stmts);
     let flow = match outcome {
         Ok(flow) => flow,
         Err(mut error) => {
             if error.trace.is_empty() {
                 let (file, line) = source_map.resolve(error.line);
+                error.line = line;
                 error.trace.push(ErrorFrame {
                     function: "main".to_string(),
                     line,
                     file,
                 });
+            }
+            if let Some(context) = context {
+                let message = error.to_string();
+                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
+                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
             }
             return Err(error);
         }
@@ -161,7 +230,7 @@ pub fn execute_with_source(
         });
         error
     };
-    match flow {
+    let result = match flow {
         Flow::Next | Flow::Exit => interpreter.run_entry_main(),
         Flow::Break(line) => Err(with_main_frame(
             RuntimeError::new(line, "`break` outside of a loop"),
@@ -175,18 +244,38 @@ pub fn execute_with_source(
             RuntimeError::new(line, "`return` outside of a function"),
             line,
         )),
+    };
+    if let Some(context) = context {
+        match &result {
+            Ok(()) => {
+                let _ = interpreter.call_hook("hook_after_run", context, 0, None);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
+                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
+            }
+        }
     }
+    result
 }
 
 struct Interpreter<'a> {
     runner: &'a mut dyn CommandRunner,
-    variables: HashMap<String, Value>,
-    functions: HashMap<String, Rc<Function>>,
+    variables: SymbolMap<Value>,
+    functions: SymbolMap<Rc<Function>>,
     last_status: Cell<i64>,
     args: Vec<String>,
     source_map: &'a SourceMap,
-    call_stack: Vec<String>,
+    call_stack: Vec<Symbol>,
     called_main: bool,
+    interner: &'a Interner,
+    /// String literals resolved once per run: `Expr::Str` clones the `Rc` only
+    strings: Vec<Rc<str>>,
+    status_sym: Option<Symbol>,
+    none_sym: Option<Symbol>,
+    args_sym: Option<Symbol>,
+    main_sym: Option<Symbol>,
 }
 
 impl Interpreter<'_> {
@@ -210,10 +299,10 @@ impl Interpreter<'_> {
                 let value = self.eval(value, *line)?;
                 match target {
                     LValue::Var(name) => {
-                        self.variables.insert(name.clone(), value);
+                        self.variables.insert(*name, value);
                     }
                     LValue::Index { name, index } => {
-                        let container = self.lookup(name, *line)?;
+                        let container = self.lookup(*name, *line)?;
                         let index = self.eval(index, *line)?;
                         index_set(&container, index, value, *line)?;
                     }
@@ -262,7 +351,7 @@ impl Interpreter<'_> {
             } => {
                 let items = self.iterable_items(iterable, *line)?;
                 for item in items {
-                    self.variables.insert(var.clone(), item);
+                    self.variables.insert(*var, item);
                     match self.exec_block(body)? {
                         Flow::Break(_) => break,
                         Flow::Continue(_) => continue,
@@ -304,7 +393,7 @@ impl Interpreter<'_> {
                         Pattern::Ok(name) => match &value {
                             Value::Result(result) => match &**result {
                                 StdResult::Ok(inner) => {
-                                    self.variables.insert(name.clone(), inner.clone());
+                                    self.variables.insert(*name, inner.clone());
                                     true
                                 }
                                 StdResult::Err(_) => false,
@@ -314,7 +403,7 @@ impl Interpreter<'_> {
                         Pattern::Err(name) => match &value {
                             Value::Result(result) => match &**result {
                                 StdResult::Err(inner) => {
-                                    self.variables.insert(name.clone(), inner.clone());
+                                    self.variables.insert(*name, inner.clone());
                                     true
                                 }
                                 StdResult::Ok(_) => false,
@@ -324,7 +413,7 @@ impl Interpreter<'_> {
                         Pattern::Some(name) => match &value {
                             Value::Option(option) => match &**option {
                                 Some(inner) => {
-                                    self.variables.insert(name.clone(), inner.clone());
+                                    self.variables.insert(*name, inner.clone());
                                     true
                                 }
                                 None => false,
@@ -406,9 +495,12 @@ impl Interpreter<'_> {
             Value::Dict(map) => Ok(map
                 .borrow()
                 .keys()
-                .map(|key| Value::Str(key.clone()))
+                .map(|key| Value::Str(key.clone().into()))
                 .collect()),
-            Value::Str(text) => Ok(text.chars().map(|c| Value::Str(c.to_string())).collect()),
+            Value::Str(text) => Ok(text
+                .chars()
+                .map(|c| Value::Str(Rc::from(c.to_string())))
+                .collect()),
             other => Err(RuntimeError::new(
                 line,
                 format!("cannot iterate over {}", other.type_name()),
@@ -420,28 +512,50 @@ impl Interpreter<'_> {
         Ok(self.eval(expr, line)?.to_text())
     }
 
-    fn lookup(&self, name: &str, line: usize) -> Result<Value, RuntimeError> {
-        if let Some(value) = self.variables.get(name) {
+    fn lookup(&self, name: Symbol, line: usize) -> Result<Value, RuntimeError> {
+        if let Some(value) = self.variables.get(&name) {
             return Ok(value.clone());
         }
+        if Some(name) == self.status_sym {
+            return Ok(Value::Int(self.last_status.get()));
+        }
+        if Some(name) == self.none_sym {
+            return Ok(Value::Option(Rc::new(None)));
+        }
+        if Some(name) == self.args_sym {
+            let items = self
+                .args
+                .iter()
+                .map(|arg| Value::Str(Rc::from(arg.as_str())))
+                .collect::<Vec<_>>();
+            return Ok(Value::List(Rc::new(RefCell::new(items))));
+        }
+        Err(RuntimeError::new(
+            line,
+            format!("undefined variable `{}`", self.interner.name(name)),
+        ))
+    }
+
+    fn lookup_text(&self, name: &str, line: usize) -> Result<Value, RuntimeError> {
+        if let Some(symbol) = self.interner.lookup(name) {
+            return self.lookup(symbol, line);
+        }
         match name {
-            "status" => return Ok(Value::Int(self.last_status.get())),
-            "None" => return Ok(Value::Option(Rc::new(None))),
+            "status" => Ok(Value::Int(self.last_status.get())),
+            "None" => Ok(Value::Option(Rc::new(None))),
             "args" => {
                 let items = self
                     .args
                     .iter()
-                    .cloned()
-                    .map(Value::Str)
+                    .map(|arg| Value::Str(Rc::from(arg.as_str())))
                     .collect::<Vec<_>>();
-                return Ok(Value::List(Rc::new(RefCell::new(items))));
+                Ok(Value::List(Rc::new(RefCell::new(items))))
             }
-            _ => {}
+            _ => Err(RuntimeError::new(
+                line,
+                format!("undefined variable `{name}`"),
+            )),
         }
-        Err(RuntimeError::new(
-            line,
-            format!("undefined variable `{name}`"),
-        ))
     }
 
     fn interpolate(&self, parts: &[Part], line: usize) -> Result<String, RuntimeError> {
@@ -449,7 +563,7 @@ impl Interpreter<'_> {
         for part in parts {
             match part {
                 Part::Text(text) => out.push_str(text),
-                Part::Var(name) => out.push_str(&self.lookup(name, line)?.to_text()),
+                Part::Var(name) => out.push_str(&self.lookup_text(name, line)?.to_text()),
             }
         }
         Ok(out)
@@ -460,9 +574,9 @@ impl Interpreter<'_> {
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(f) => Ok(Value::Float(*f)),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
-            Expr::Str(s) => Ok(Value::Str(s.clone())),
-            Expr::Var(name) => self.lookup(name, line),
-            Expr::Template(parts) => Ok(Value::Str(self.interpolate(parts, line)?)),
+            Expr::Str(s) => Ok(Value::Str(self.strings[s.0 as usize].clone())),
+            Expr::Var(name) => self.lookup(*name, line),
+            Expr::Template(parts) => Ok(Value::Str(self.interpolate(parts, line)?.into())),
             Expr::Capture {
                 line: capture_line,
                 name,
@@ -481,7 +595,7 @@ impl Interpreter<'_> {
                 let text = output.trim().to_string();
                 match text.parse::<i64>() {
                     Ok(number) => Ok(Value::Int(number)),
-                    Err(_) => Ok(Value::Str(text)),
+                    Err(_) => Ok(Value::Str(text.into())),
                 }
             }
             Expr::ArrayLit(items) => {
@@ -530,6 +644,7 @@ impl Interpreter<'_> {
                             format!("dict keys must be strings, got {}", key.type_name()),
                         ));
                     };
+                    let key = key.to_string();
                     let value = self.eval(value, line)?;
                     map.insert(key, value);
                 }
@@ -557,7 +672,7 @@ impl Interpreter<'_> {
                 for arg in args {
                     values.push(self.eval(arg, *call_line)?);
                 }
-                self.call_function(*call_line, name, values)
+                self.call_function(*call_line, *name, values)
             }
             Expr::MethodCall {
                 line: method_line,
@@ -611,24 +726,26 @@ impl Interpreter<'_> {
     fn call_function(
         &mut self,
         line: usize,
-        name: &str,
+        name: Symbol,
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
-        if let Some(function) = self.functions.get(name).cloned() {
-            if name == "main" {
+        let interner = self.interner;
+        if let Some(function) = self.functions.get(&name).cloned() {
+            if Some(name) == self.main_sym {
                 self.called_main = true;
             }
             if args.len() > function.params.len() {
                 return Err(RuntimeError::new(
                     line,
                     format!(
-                        "`{name}` expects at most {} argument(s), got {}",
+                        "`{}` expects at most {} argument(s), got {}",
+                        interner.name(name),
                         function.params.len(),
                         args.len()
                     ),
                 ));
             }
-            let mut env: HashMap<String, Value> = HashMap::with_capacity(function.params.len());
+            let mut env: SymbolMap<Value> = new_symbol_map(function.params.len());
             for (index, param) in function.params.iter().enumerate() {
                 let value = if let Some(value) = args.get(index) {
                     value.clone()
@@ -640,20 +757,24 @@ impl Interpreter<'_> {
                 } else {
                     return Err(RuntimeError::new(
                         line,
-                        format!("missing argument `{}` for `{name}`", param.name),
+                        format!(
+                            "missing argument `{}` for `{}`",
+                            interner.name(param.name),
+                            interner.name(name)
+                        ),
                     ));
                 };
-                env.insert(param.name.clone(), value);
+                env.insert(param.name, value);
             }
             let saved = std::mem::replace(&mut self.variables, env);
-            self.call_stack.push(name.to_string());
+            self.call_stack.push(name);
             let result = self.exec_block(&function.body);
             self.call_stack.pop();
             self.variables = saved;
             let flow = match result {
                 Ok(flow) => flow,
                 Err(mut error) => {
-                    self.attach_call_frame(&mut error, name, line);
+                    self.attach_call_frame(&mut error, interner.name(name), line);
                     return Err(error);
                 }
             };
@@ -672,21 +793,71 @@ impl Interpreter<'_> {
                 ))),
             };
         }
-        self.call_builtin(line, name, args)
+        self.call_builtin(line, interner.name(name), args)
+    }
+
+    /// Calls a plugin hook when the script defines one, passing the run context dict
+    fn call_hook(
+        &mut self,
+        name: &str,
+        context: &RunContext,
+        status: i64,
+        error: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let Some(symbol) = self.interner.lookup(name) else {
+            return Ok(());
+        };
+        let Some(function) = self.functions.get(&symbol).cloned() else {
+            return Ok(());
+        };
+        let mut map = BTreeMap::new();
+        map.insert("event".to_string(), Value::Str(Rc::from(name)));
+        map.insert(
+            "command".to_string(),
+            Value::Str(Rc::from(context.command.as_str())),
+        );
+        map.insert(
+            "target".to_string(),
+            Value::Str(Rc::from(context.target.as_str())),
+        );
+        let args: Vec<Value> = self
+            .args
+            .iter()
+            .map(|arg| Value::Str(Rc::from(arg.as_str())))
+            .collect();
+        map.insert("args".to_string(), Value::List(Rc::new(RefCell::new(args))));
+        if let Some(dir) = &context.project_dir {
+            map.insert("project".to_string(), Value::Str(Rc::from(dir.as_str())));
+        }
+        map.insert("status".to_string(), Value::Int(status));
+        map.insert(
+            "error".to_string(),
+            match error {
+                Some(message) => Value::Option(Rc::new(Some(Value::Str(Rc::from(message))))),
+                None => Value::Option(Rc::new(None)),
+            },
+        );
+        let line = function.line;
+        let context_value = Value::Dict(Rc::new(RefCell::new(map)));
+        self.call_function(line, symbol, vec![context_value])?;
+        Ok(())
     }
 
     /// Calls the reserved `main` function when the script defines one and did not
     /// call it itself. `Ok(..)` (or any non-Result value) is success, `Err(..)` fails
     /// the script with the error message.
     fn run_entry_main(&mut self) -> Result<(), RuntimeError> {
-        let Some(function) = self.functions.get("main").cloned() else {
+        let Some(main_sym) = self.main_sym else {
+            return Ok(());
+        };
+        let Some(function) = self.functions.get(&main_sym).cloned() else {
             return Ok(());
         };
         if self.called_main {
             return Ok(());
         }
         let line = function.line;
-        let value = self.call_function(line, "main", Vec::new())?;
+        let value = self.call_function(line, main_sym, Vec::new())?;
         if let Value::Result(result) = &value
             && let StdResult::Err(error) = &**result
         {
@@ -711,6 +882,7 @@ impl Interpreter<'_> {
     fn attach_call_frame(&mut self, error: &mut RuntimeError, function: &str, call_line: usize) {
         if error.trace.is_empty() {
             let (file, line) = self.location_for_line(error.line);
+            error.line = line;
             error.trace.push(ErrorFrame {
                 function: function.to_string(),
                 line,
@@ -720,7 +892,7 @@ impl Interpreter<'_> {
         let caller = self
             .call_stack
             .last()
-            .cloned()
+            .map(|symbol| self.interner.name(*symbol).to_string())
             .unwrap_or_else(|| "main".to_string());
         let (file, line) = self.location_for_line(call_line);
         error.trace.push(ErrorFrame {
@@ -736,9 +908,10 @@ impl Interpreter<'_> {
             let function = self
                 .call_stack
                 .last()
-                .cloned()
+                .map(|symbol| self.interner.name(*symbol).to_string())
                 .unwrap_or_else(|| "main".to_string());
             let (file, line) = self.location_for_line(error.line);
+            error.line = line;
             error.trace.push(ErrorFrame {
                 function,
                 line,

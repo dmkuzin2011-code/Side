@@ -1,6 +1,6 @@
 # Contributing to Side
 
-Thanks for taking the time to improve Side! This guide explains how the project is laid out, how to build and test it, and how to add features to the `.side` language.
+Thanks for taking the time to improve Side! This guide explains how the project is laid out, how to build and test it, and how to add features to the `.side` language. For a step-by-step development cycle (writing `.side`, modules/packages/plugins, native DLL/SO/DYLIB libraries), see [GUIDE.md](GUIDE.md).
 
 ## Requirements
 

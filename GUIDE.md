@@ -2,7 +2,7 @@
 
 This is the practical handbook for working on and with Side: how to write `.side` scripts, connect modules, packages and plugins, call native libraries (DLL / SO / DYLIB), and how to change and ship the Side codebase itself.
 
-It complements [README.md](README.md) (user reference), [CONTRIBUTING.md](CONTRIBUTING.md) (contributor rules) and [packages/README.md](packages/README.md) (official packages).
+It complements [README.md](README.md) (user reference), [CONTRIBUTING.md](CONTRIBUTING.md) (contributor rules) and the per-module READMEs in `packages/<name>/README.md`.
 
 ## 1. Repository map
 
@@ -268,7 +268,7 @@ version = "0.1.0"
 description = "JSON parser and serializer for Side"
 ```
 
-Official packages live in [`packages/`](packages/README.md) (`json`, `url`, `base64`). To write a new one: create `packages/<name>/side.toml` and `packages/<name>/<name>.side`, prefix every function with the package name, return `Result` from fallible functions, add a test in `src/dispatcher/siderunner/test/interpreter/packages.rs`, and document it in `packages/README.md`.
+Official packages live in [`packages/`](packages/): [`json`](packages/json/README.md), [`url`](packages/url/README.md), [`base64`](packages/base64/README.md). To write a new one: create `packages/<name>/side.toml` and `packages/<name>/<name>.side`, prefix every function with the package name, return `Result` from fallible functions, add a test in `src/dispatcher/siderunner/test/interpreter/packages.rs`, and document it in `packages/<name>/README.md` with an icon in `packages/<name>/assets/`.
 
 ### Plugins
 
@@ -536,7 +536,7 @@ Compile with `gcc -shared -fPIC math.c -o libmath.so` (Linux), `clang -dynamicli
 | New syntax | `lexer.rs` → `ast.rs` → `parser.rs` → `eval/mod.rs` (and `ops.rs`/`methods.rs`) → tests → `README.md` |
 | New CLI command | `args.rs` (`Commands` + sub-enum if needed) → `dispatcher/mod.rs` (match arm + `print_help` row) → new `src/dispatcher/<name>_cmd.rs` → tests |
 | Formatter rule | `interpreter/formatter.rs` (`tokenize_line`, `render_expression`, `normalize_word`, `format_source`), tests in `test/interpreter/format.rs`, `README.md` (Formatter) |
-| New package | `packages/<name>/{side.toml,<name>.side}`, test in `test/interpreter/packages.rs`, `packages/README.md`, `CONTRIBUTING.md` |
+| New package | `packages/<name>/{side.toml,<name>.side,README.md,assets/}`, test in `test/interpreter/packages.rs`, `CONTRIBUTING.md` |
 | New plugin feature | `src/plugins.rs`, `plugin_cmd.rs`, hooks in `eval/mod.rs` (`call_hook`), tests in `src/plugins.rs` and `test/interpreter/hooks.rs`, `README.md` |
 | Process supervisor | `src/processes.rs`, `dispatcher/process_cmd.rs`, `scripts/processes.toml` schema in `README.md` |
 | Performance | `benches/interpreter.rs` (criterion-style, harness = false), `benches/compare.py`, `benches/RESULTS.txt` |
@@ -564,7 +564,7 @@ Module-level tests (`pkg.rs`, `plugins.rs`, `processes.rs`, `config.rs`, `proxy.
 - New syntax is additive; do not break existing scripts.
 - Fallible `.side` functions return `Result`; library code returns `Result<_, String>` or `RuntimeError`, never panics.
 - Package and plugin functions are prefixed with their name (one global namespace).
-- Every user-visible change updates `README.md` (and `packages/README.md` / `CONTRIBUTING.md` where relevant).
+- Every user-visible change updates `README.md` (and `packages/<name>/README.md` / `CONTRIBUTING.md` where relevant).
 
 ### Packaging and release artifacts
 
@@ -599,6 +599,6 @@ docker build -t side . && docker run --rm -v "$(pwd):/workspace" -w /workspace s
 
 - User-facing reference: [README.md](README.md) — commands, language, stdlib, packages, plugins, processes, native.
 - Contributor rules and packaging: [CONTRIBUTING.md](CONTRIBUTING.md).
-- Official packages: [packages/README.md](packages/README.md).
+- Official packages: [packages/](packages/) — each module has its own README and icon in `assets/`.
 - Benchmarks and where Side stands against CPython: [benches/RESULTS.txt](benches/RESULTS.txt).
 - Longer working notes and experiment reports (ignored by git): `etc_docs/`.

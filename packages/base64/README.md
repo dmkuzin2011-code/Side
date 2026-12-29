@@ -1,4 +1,8 @@
-# <kbd><img src="Base64.png" width="72" height="72" alt="base64"></kbd> base64
+<div align="center">
+    <img src="assets/Base64.png" width=160 height=160>
+</div>
+
+# base64
 
 Base64 encoding and decoding for [Side](../../README.md), written in pure `.side` with no external dependencies.
 
@@ -63,6 +67,7 @@ true
 base64/
   side.toml     # [package] name, version, description
   base64.side   # entry point: base64_encode, base64_decode, base64_encode_bytes, base64_decode_bytes
-  Base64.png    # module icon
+  assets/
+    Base64.png    # module icon
   README.md
 ```

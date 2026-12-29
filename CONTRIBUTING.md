@@ -57,7 +57,7 @@ Guidelines:
 
 ## Packages
 
-Side ships with an official package collection in [`packages/`](packages/README.md) — a standalone repository layout (`side-packages`) installed with `side pkg`:
+Side ships with an official package collection in [`packages/`](packages/) — a standalone repository layout (`side-packages`) installed with `side pkg`:
 
 ```bash
 side pkg add json ./packages/json                                  # from a local checkout
@@ -74,9 +74,9 @@ To contribute a package:
 2. Prefix functions with the package name (`json_parse`, `url_encode`, …) — included functions share one global namespace.
 3. Return `Result` from fallible functions instead of aborting the script.
 4. Add a test to `src/dispatcher/siderunner/test/interpreter/packages.rs` and run `cargo test packages`.
-5. Document the package in `packages/README.md`.
+5. Add `packages/<name>/README.md` (install, usage, API, errors) and an icon in `packages/<name>/assets/`; keep the header image `<img src="assets/<Icon>.png" width=160 height=160>` centered like in the existing modules.
 
-See [`packages/README.md`](packages/README.md) for the full package list, usage examples and conventions.
+See each module README — [`json`](packages/json/README.md), [`url`](packages/url/README.md), [`base64`](packages/base64/README.md) — for the API, examples and conventions.
 
 ## Plugins
 

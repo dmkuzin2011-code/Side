@@ -1,4 +1,8 @@
-# <kbd><img src="URL.png" width="72" height="72" alt="url"></kbd> url
+<div align="center">
+    <img src="assets/URL.png" width=160 height=160>
+</div>
+
+# url
 
 URL parsing, query strings and percent-encoding for [Side](../../README.md), written in pure `.side` with no external dependencies.
 
@@ -70,6 +74,7 @@ true
 url/
   side.toml     # [package] name, version, description
   url.side      # entry point: url_parse, url_parse_query, url_encode, url_decode, url_decode_plus
-  URL.png       # module icon
+  assets/
+    URL.png    # module icon
   README.md
 ```

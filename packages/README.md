@@ -6,9 +6,11 @@ Official package collection for the [Side](../README.md) automation tool. Every 
 
 | Package | Version | Entry point | Functions |
 | --- | --- | --- | --- |
-| [`json`](json/) | 0.1.0 | `json/json.side` | `json_parse(text) -> Result`, `json_stringify(value) -> string` |
-| [`url`](url/) | 0.1.0 | `url/url.side` | `url_parse(text) -> Result`, `url_parse_query(query) -> Result`, `url_encode(text) -> string`, `url_decode(text) -> Result` |
-| [`base64`](base64/) | 0.1.0 | `base64/base64.side` | `base64_encode(text) -> string`, `base64_decode(text) -> Result`, `base64_encode_bytes(bytes) -> string`, `base64_decode_bytes(text) -> Result` |
+| <kbd><img src="json/Json.png" width="20" height="20" alt="json"></kbd> [`json`](json/README.md) | 0.1.0 | `json/json.side` | `json_parse(text) -> Result`, `json_stringify(value) -> string` |
+| <kbd><img src="url/URL.png" width="20" height="20" alt="url"></kbd> [`url`](url/README.md) | 0.1.0 | `url/url.side` | `url_parse(text) -> Result`, `url_parse_query(query) -> Result`, `url_encode(text) -> string`, `url_decode(text) -> Result`, `url_decode_plus(text) -> Result` |
+| <kbd><img src="base64/Base64.png" width="20" height="20" alt="base64"></kbd> [`base64`](base64/README.md) | 0.1.0 | `base64/base64.side` | `base64_encode(text) -> string`, `base64_decode(text) -> Result`, `base64_encode_bytes(bytes) -> string`, `base64_decode_bytes(text) -> Result` |
+
+Every module has its own README with the full API, value mapping and error list: [json](json/README.md), [url](url/README.md), [base64](base64/README.md).
 
 ## Installing
 
@@ -81,12 +83,18 @@ packages/
   json/
     side.toml      # [package] name, version, description
     json.side      # entry point: <name>/<name>.side
+    Json.png       # module icon
+    README.md      # module documentation
   url/
     side.toml
     url.side
+    URL.png
+    README.md
   base64/
     side.toml
     base64.side
+    Base64.png
+    README.md
 ```
 
 `#include super::<name>` resolves `.venv/<name>.side`, `.venv/<name>/<name>.side` or `.venv/<name>/mod.side`, so a package directory works as a module without any build step.
@@ -106,6 +114,7 @@ packages/
 3. Return `Result` (`Ok(value)` / `Err(message)`) from anything that can fail instead of aborting the script.
 4. Add a test in `src/dispatcher/siderunner/test/interpreter/packages.rs` that installs the package into a temporary `.venv` and runs a script against it.
 5. Run `cargo test packages`.
+6. Add `packages/<name>/README.md` (icon at the top wrapped in `<kbd>`, install command, usage example, API and error list) and a transparent PNG icon `packages/<name>/<Name>.png`; the `<kbd>` wrapper gives the icon a gray background in the README.
 
 ## Conventions
 

@@ -602,6 +602,16 @@ cargo bench -- fib       # only names containing "fib"
 
 It reports total time and microseconds per iteration for arithmetic loops, recursive `fib(20)`, function calls, `vec`/`dict`/string operations, typed integer arithmetic and parsing (`parse_1k_stmts`, `parse_10k_stmts`). The interpreter is exposed as a library (`side::dispatcher::siderunner::interpreter`), so benchmarks and integration tests can drive `parse` / `execute` directly.
 
+`benches/compare.py` runs the same workloads in Side and CPython and prints a comparison table (process startup is measured separately and subtracted):
+
+```sh
+cargo build --release
+python benches/compare.py                # or: uv run python benches/compare.py
+python benches/compare.py --iters 15 --side target/release/side --python python3
+```
+
+Python workloads run at module top level, like the Side scripts; wrapping Python code in a function (local variable access) makes CPython faster, so the ratios shift accordingly.
+
 ## Contributing
 
 Build from source (Rust stable, edition 2024):

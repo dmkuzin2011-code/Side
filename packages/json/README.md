@@ -1,4 +1,8 @@
-# <kbd><img src="Json.png" width="72" height="72" alt="json"></kbd> json
+<div align="center">
+    <img src="assets/Json.png" width=160 height=160>
+</div>
+
+# json
 
 JSON parser and serializer for [Side](../../README.md), written in pure `.side` with no external dependencies.
 
@@ -78,6 +82,7 @@ Strings support the standard escapes (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, 
 json/
   side.toml     # [package] name, version, description
   json.side     # entry point: json_parse, json_stringify
-  Json.png      # module icon
+  assets/
+    Json.png    # module icon
   README.md
 ```

@@ -1,15 +1,24 @@
 use super::*;
 
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 fn install_package(dir: &std::path::Path, name: &str) {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("packages")
         .join(name);
     let target = dir.join(".venv").join(name);
-    std::fs::create_dir_all(&target).unwrap();
-    for entry in std::fs::read_dir(&source).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), target.join(entry.file_name())).unwrap();
-    }
+    copy_dir(&source, &target);
 }
 
 fn run_package_program(package: &str, script: &str) -> Vec<String> {

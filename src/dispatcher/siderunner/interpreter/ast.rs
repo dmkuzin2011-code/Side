@@ -1,4 +1,69 @@
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
 use super::lexer::Part;
+
+/// Interned identifier or string literal id
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Symbol(pub u32);
+
+/// FNV-1a hasher for the interner table: faster than SipHash on short names
+#[derive(Default)]
+struct NameHasher(u64);
+
+impl Hasher for NameHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+}
+
+/// Maps names to `Symbol` ids once per parse, so the AST and the runtime never
+/// hash or clone strings for variable and function lookups
+#[derive(Debug, Clone, Default)]
+pub struct Interner {
+    names: Vec<String>,
+    ids: HashMap<String, u32, BuildHasherDefault<NameHasher>>,
+}
+
+impl Interner {
+    pub fn intern(&mut self, name: &str) -> Symbol {
+        if let Some(id) = self.ids.get(name) {
+            return Symbol(*id);
+        }
+        let id = self.names.len() as u32;
+        self.names.push(name.to_string());
+        self.ids.insert(name.to_string(), id);
+        Symbol(id)
+    }
+
+    pub fn name(&self, symbol: Symbol) -> &str {
+        &self.names[symbol.0 as usize]
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<Symbol> {
+        self.ids.get(name).map(|id| Symbol(*id))
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+}
+
+/// A parsed script: statements plus the name table their symbols refer to
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub stmts: Vec<Stmt>,
+    pub interner: Interner,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaryOp {
@@ -27,9 +92,9 @@ pub enum BinaryOp {
 pub enum Expr {
     Int(i64),
     Float(f64),
-    Str(String),
+    Str(Symbol),
     Bool(bool),
-    Var(String),
+    Var(Symbol),
     /// String with `$var` interpolation, e.g. `"hello $name"`
     Template(Vec<Part>),
     /// Output of `$(command args...)`, trimmed
@@ -60,7 +125,7 @@ pub enum Expr {
     },
     Call {
         line: usize,
-        name: String,
+        name: Symbol,
         args: Vec<Expr>,
     },
     MethodCall {
@@ -82,23 +147,23 @@ pub enum Expr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
-    Ok(String),
-    Err(String),
-    Some(String),
+    Ok(Symbol),
+    Err(Symbol),
+    Some(Symbol),
     None,
     Literal(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
-    pub name: String,
+    pub name: Symbol,
     pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LValue {
-    Var(String),
-    Index { name: String, index: Expr },
+    Var(Symbol),
+    Index { name: Symbol, index: Expr },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,7 +195,7 @@ pub enum Stmt {
     },
     For {
         line: usize,
-        var: String,
+        var: Symbol,
         iterable: Expr,
         body: Vec<Stmt>,
     },
@@ -150,7 +215,7 @@ pub enum Stmt {
     },
     Function {
         line: usize,
-        name: String,
+        name: Symbol,
         params: Vec<Param>,
         body: Vec<Stmt>,
     },

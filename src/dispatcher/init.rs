@@ -12,12 +12,14 @@ pub fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     let cwd = env::current_dir()?;
     let scripts_dir = AppConfig::scripts_dir();
     let bin_dir = AppConfig::bin_dir();
+    let plugins_dir = crate::plugins::project_plugins_dir();
     let aliases_path = AppConfig::aliases_path();
 
     let was_initialized = AppConfig::is_initialized();
 
     fs::create_dir_all(&scripts_dir)?;
     fs::create_dir_all(&bin_dir)?;
+    fs::create_dir_all(&plugins_dir)?;
 
     // Global aliases live in the system config dir (AppData on Windows)
     if let Some(parent) = aliases_path.parent() {
@@ -92,6 +94,7 @@ location = "/web"
     paths.add_column(Column::new("Path").style(Style::parse("cyan").unwrap_or_default()));
     paths.add_row_cells(["scripts", &scripts_dir.display().to_string()]);
     paths.add_row_cells(["binaries", &bin_dir.display().to_string()]);
+    paths.add_row_cells(["plugins", &plugins_dir.display().to_string()]);
     paths.add_row_cells(["aliases", &aliases_path.display().to_string()]);
     CONSOLE.print_renderable(&paths);
 
@@ -105,6 +108,7 @@ location = "/web"
         "run a .side script task with args",
     ]);
     next.add_row_cells(["side alias add b build", "remember an alias"]);
+    next.add_row_cells(["side plugin new demo", "create a plugin in plugins/demo"]);
     next.add_row_cells([
         "side proxy --nginx",
         "generate nginx config from scripts/proxy.toml",

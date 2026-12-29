@@ -84,15 +84,47 @@ impl LineBuilder {
     }
 }
 
+/// A plugin source prepended to a script before parsing
+#[derive(Debug, Clone)]
+pub struct PluginSource {
+    pub name: String,
+    /// Entry file path, used to map errors back to the plugin
+    pub path: String,
+    pub source: String,
+    pub base_dir: Option<PathBuf>,
+}
+
 /// Expands `#include` directives: `std::...` modules are built in and validated,
 /// `super::<name>` modules are loaded from the `.venv` folder next to the script.
 pub fn expand_includes(
     source: &str,
     base_dir: Option<&Path>,
 ) -> Result<ExpandedSource, ParseError> {
+    expand_with_plugins(source, base_dir, &[])
+}
+
+/// Expands the script together with plugin sources; plugin lines are prepended
+/// and mapped back to their own files, so errors in a plugin point at the plugin
+pub fn expand_with_plugins(
+    source: &str,
+    base_dir: Option<&Path>,
+    plugins: &[PluginSource],
+) -> Result<ExpandedSource, ParseError> {
     let mut visited = HashSet::new();
     let mut included = LineBuilder::default();
     let mut own = LineBuilder::default();
+    for plugin in plugins {
+        let mut plugin_own = LineBuilder::default();
+        expand_source(
+            &plugin.source,
+            plugin.base_dir.as_deref(),
+            &mut visited,
+            Some(&plugin.path),
+            &mut included,
+            &mut plugin_own,
+        )?;
+        included.append(plugin_own);
+    }
     expand_source(
         source,
         base_dir,

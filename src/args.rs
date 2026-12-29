@@ -82,6 +82,20 @@ pub enum Commands {
 
     /// Stop running processes (default: all)
     Down { names: Vec<String> },
+
+    /// Manage plugins: plugins/ in the project and the global plugins folder
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PluginAction {
+    /// List available plugins
+    List,
+    /// Create a new plugin in plugins/<name>
+    New { name: String },
 }
 
 #[derive(Subcommand, Debug)]

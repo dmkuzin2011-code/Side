@@ -24,7 +24,7 @@ impl Interpreter<'_> {
                     let extra = match &args[0] {
                         Value::List(other) | Value::Array(other) => other.borrow().clone(),
                         Value::Str(text) => {
-                            text.chars().map(|c| Value::Str(c.to_string())).collect()
+                            text.chars().map(|c| Value::Str(c.to_string().into())).collect()
                         }
                         other => {
                             return Err(RuntimeError::new(
@@ -151,7 +151,7 @@ impl Interpreter<'_> {
             Value::Dict(map) => match method {
                 "keys" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    let keys = map.borrow().keys().cloned().map(Value::Str).collect();
+                    let keys = map.borrow().keys().map(|key| Value::Str(key.clone().into())).collect();
                     Ok(Value::List(Rc::new(RefCell::new(keys))))
                 }
                 "values" => {
@@ -169,7 +169,7 @@ impl Interpreter<'_> {
                     };
                     Ok(map
                         .borrow()
-                        .get(key)
+                        .get(&**key)
                         .cloned()
                         .unwrap_or_else(|| args.get(1).cloned().unwrap_or(Value::Null)))
                 }
@@ -181,7 +181,7 @@ impl Interpreter<'_> {
                             format!("dict keys must be strings, got {}", args[0].type_name()),
                         ));
                     };
-                    Ok(Value::Bool(map.borrow().contains_key(key)))
+                    Ok(Value::Bool(map.borrow().contains_key(&**key)))
                 }
                 "pop" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -192,7 +192,7 @@ impl Interpreter<'_> {
                         ));
                     };
                     map.borrow_mut()
-                        .remove(key)
+                        .remove(&**key)
                         .ok_or_else(|| RuntimeError::new(line, format!("key `{key}` not found")))
                 }
                 "clear" => {
@@ -205,26 +205,26 @@ impl Interpreter<'_> {
             Value::Str(text) => match method {
                 "upper" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(text.to_uppercase()))
+                    Ok(Value::Str(text.to_uppercase().into()))
                 }
                 "lower" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(text.to_lowercase()))
+                    Ok(Value::Str(text.to_lowercase().into()))
                 }
                 "strip" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(text.trim().to_string()))
+                    Ok(Value::Str(text.trim().to_string().into()))
                 }
                 "split" => {
                     check_arity(method, &args, 0, 1, line)?;
                     let parts: Vec<Value> = match args.first() {
                         None => text
                             .split_whitespace()
-                            .map(|s| Value::Str(s.to_string()))
+                            .map(|s| Value::Str(s.to_string().into()))
                             .collect(),
                         Some(Value::Str(sep)) => text
-                            .split(sep.as_str())
-                            .map(|s| Value::Str(s.to_string()))
+                            .split(&**sep)
+                            .map(|s| Value::Str(s.to_string().into()))
                             .collect(),
                         Some(other) => {
                             return Err(RuntimeError::new(
@@ -243,28 +243,28 @@ impl Interpreter<'_> {
                     let (Value::Str(from), Value::Str(to)) = (&args[0], &args[1]) else {
                         return Err(RuntimeError::new(line, "`replace` expects two strings"));
                     };
-                    Ok(Value::Str(text.replace(from.as_str(), to.as_str())))
+                    Ok(Value::Str(text.replace(&**from, &**to).into()))
                 }
                 "contains" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(needle) = &args[0] else {
                         return Err(RuntimeError::new(line, "`contains` expects a string"));
                     };
-                    Ok(Value::Bool(text.contains(needle.as_str())))
+                    Ok(Value::Bool(text.contains(&**needle)))
                 }
                 "starts_with" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(prefix) = &args[0] else {
                         return Err(RuntimeError::new(line, "`starts_with` expects a string"));
                     };
-                    Ok(Value::Bool(text.starts_with(prefix.as_str())))
+                    Ok(Value::Bool(text.starts_with(&**prefix)))
                 }
                 "ends_with" => {
                     check_arity(method, &args, 1, 1, line)?;
                     let Value::Str(suffix) = &args[0] else {
                         return Err(RuntimeError::new(line, "`ends_with` expects a string"));
                     };
-                    Ok(Value::Bool(text.ends_with(suffix.as_str())))
+                    Ok(Value::Bool(text.ends_with(&**suffix)))
                 }
                 "find" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -272,7 +272,7 @@ impl Interpreter<'_> {
                         return Err(RuntimeError::new(line, "`find` expects a string"));
                     };
                     let position = text
-                        .find(needle.as_str())
+                        .find(&**needle)
                         .map(|byte_index| text[..byte_index].chars().count() as i64)
                         .unwrap_or(-1);
                     Ok(Value::Int(position))
@@ -408,7 +408,7 @@ impl Interpreter<'_> {
                             format!("cannot read `{}`: {e}", handle.path.display()),
                         )
                     })?;
-                    Ok(Value::Str(text))
+                    Ok(Value::Str(text.into()))
                 }
                 "close" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -453,7 +453,7 @@ impl Interpreter<'_> {
                 }
                 "local_addr" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(listener.borrow().local_addr.clone()))
+                    Ok(Value::Str(listener.borrow().local_addr.clone().into()))
                 }
                 "close" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -462,13 +462,11 @@ impl Interpreter<'_> {
                 }
                 "serve" => {
                     check_arity(method, &args, 1, 2, line)?;
-                    let Value::Str(handler_name) = &args[0] else {
+                    let handler_name = args[0].to_text();
+                    let Some(handler_symbol) = self.interner.lookup(&handler_name) else {
                         return Err(RuntimeError::new(
                             line,
-                            format!(
-                                "serve expects a handler function name, got {}",
-                                args[0].type_name()
-                            ),
+                            format!("unknown handler function `{handler_name}`"),
                         ));
                     };
                     let handler_name = handler_name.clone();
@@ -501,7 +499,7 @@ impl Interpreter<'_> {
                         };
                         let value = Value::Connection(Rc::new(RefCell::new(connection)));
                         if let Err(error) =
-                            self.call_function(line, &handler_name, vec![value.clone()])
+                            self.call_function(line, handler_symbol, vec![value.clone()])
                         {
                             CONSOLE.print(&format!(
                                 "[red]\\[SERVE][/] handler `{handler_name}` failed: {}",
@@ -524,7 +522,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Str(text))
+                    Ok(Value::Str(text.into()))
                 }
                 "read_until" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -541,7 +539,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_until(marker)
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(Value::Str))))
+                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "read_line" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -549,7 +547,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_line()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(Value::Str))))
+                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "read_to_end" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -557,7 +555,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_to_end()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Str(text))
+                    Ok(Value::Str(text.into()))
                 }
                 "read_exact" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -580,7 +578,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_exact(len as usize)
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Str(text))
+                    Ok(Value::Str(text.into()))
                 }
                 "try_read" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -588,7 +586,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .try_read()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(Value::Str))))
+                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "write" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -626,11 +624,11 @@ impl Interpreter<'_> {
                 }
                 "peer_addr" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(connection.borrow().peer_addr.clone()))
+                    Ok(Value::Str(connection.borrow().peer_addr.clone().into()))
                 }
                 "local_addr" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Str(connection.borrow().local_addr.clone()))
+                    Ok(Value::Str(connection.borrow().local_addr.clone().into()))
                 }
                 "close" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -778,13 +776,13 @@ impl Interpreter<'_> {
                                 ),
                             ));
                         };
-                        text_args.push(text.as_str());
+                        text_args.push(&**text);
                     }
                     let result = library
                         .borrow()
                         .call_text(name, &text_args)
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Str(result))
+                    Ok(Value::Str(result.into()))
                 }
                 "close" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -837,7 +835,7 @@ fn ffi_symbol_name<'a>(
     line: usize,
 ) -> Result<&'a str, RuntimeError> {
     match &args[0] {
-        Value::Str(name) => Ok(name.as_str()),
+        Value::Str(name) => Ok(&**name),
         other => Err(RuntimeError::new(
             line,
             format!(

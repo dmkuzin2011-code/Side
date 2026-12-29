@@ -13,6 +13,7 @@ mod alias;
 mod bin;
 mod init;
 mod pkg_cmd;
+mod plugin_cmd;
 mod process_cmd;
 mod proxy_cmd;
 pub mod siderunner;
@@ -46,6 +47,7 @@ pub fn dispatcher() -> ExitCode {
         Some(Commands::Ps) => process_cmd::cmd_ps(),
         Some(Commands::Logs { name, lines }) => process_cmd::cmd_logs(name, *lines),
         Some(Commands::Down { names }) => process_cmd::cmd_down(names),
+        Some(Commands::Plugin { action }) => plugin_cmd::cmd_plugin(action),
         None => {
             print_help();
             return ExitCode::from(0);
@@ -96,6 +98,8 @@ fn print_help() {
     table.add_row_cells(["ps", "show process status"]);
     table.add_row_cells(["logs <name> [--lines N]", "show the tail of a process log"]);
     table.add_row_cells(["down [names...]", "stop running processes"]);
+    table.add_row_cells(["plugin list", "list plugins from plugins/ and the global folder"]);
+    table.add_row_cells(["plugin new <name>", "create a plugin in plugins/<name>"]);
     table.add_row_cells([
         "proxy [--nginx | --container]",
         "route traffic with nginx or container TCP proxy",

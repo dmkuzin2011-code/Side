@@ -4,9 +4,10 @@ use std::process::Command;
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
-use super::eval::{CommandRunner, ErrorFrame, RuntimeError, execute_with_source};
-use super::modules::expand_includes;
+use super::eval::{CommandRunner, ErrorFrame, RunContext, RuntimeError, execute_with_context};
+use super::modules::expand_with_plugins;
 use super::parser::parse;
+use crate::plugins;
 
 struct ProcessRunner<'a> {
     dry_run: bool,
@@ -96,7 +97,8 @@ pub fn run_script(
     write_on: bool,
     extra_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut expanded = expand_includes(source, base_dir)?;
+    let plugin_sources = plugins::load_sources();
+    let mut expanded = expand_with_plugins(source, base_dir, &plugin_sources)?;
     expanded.map.main_file = script_name.map(str::to_string);
     let program = parse(&expanded.source).map_err(|error| {
         let (file, line) = expanded.map.resolve(error.line);
@@ -113,6 +115,13 @@ pub fn run_script(
         write_on,
         extra_args,
     };
-    execute_with_source(&program, &mut runner, extra_args, &expanded.map)?;
+    let context = RunContext {
+        command: "run".to_string(),
+        target: script_name.unwrap_or("").to_string(),
+        project_dir: std::env::current_dir()
+            .ok()
+            .map(|dir| dir.display().to_string()),
+    };
+    execute_with_context(&program, &mut runner, extra_args, &expanded.map, Some(&context))?;
     Ok(())
 }

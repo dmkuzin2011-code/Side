@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
+use super::ast::{BinaryOp, Expr, Interner, LValue, Param, Pattern, Program, Stmt, Symbol, UnaryOp};
 use super::lexer::{Part, Token, TokenKind, Word, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,74 +71,6 @@ fn is_namespaced(text: &str) -> bool {
     text.contains("::") && text.split("::").all(is_ident)
 }
 
-fn word_to_arg(word: &Word) -> Expr {
-    match word.parts.as_slice() {
-        [Part::Text(text)] => Expr::Str(text.clone()),
-        [Part::Var(name)] => Expr::Var(name.clone()),
-        parts => Expr::Template(parts.to_vec()),
-    }
-}
-
-fn word_to_expr(word: &Word) -> Result<Expr, ParseError> {
-    if !word.quoted {
-        // `!x` / `!$x` written without a space before the operand
-        let negated = match word.parts.first() {
-            Some(Part::Text(text)) => text.strip_prefix('!'),
-            _ => None,
-        };
-        if let Some(rest) = negated {
-            let parts: Vec<Part> = if rest.is_empty() {
-                word.parts[1..].to_vec()
-            } else {
-                let mut parts = word.parts.clone();
-                parts[0] = Part::Text(rest.to_string());
-                parts
-            };
-            if !parts.is_empty() {
-                let inner = word_to_expr(&Word {
-                    parts,
-                    quoted: false,
-                    line: word.line,
-                })?;
-                return Ok(Expr::Unary {
-                    op: UnaryOp::Not,
-                    expr: Box::new(inner),
-                });
-            }
-        }
-    }
-    if let Some(name) = word.var_name() {
-        return Ok(Expr::Var(name.to_string()));
-    }
-    if let Some(text) = word.plain() {
-        if text == "true" {
-            return Ok(Expr::Bool(true));
-        }
-        if text == "false" {
-            return Ok(Expr::Bool(false));
-        }
-        if let Ok(number) = text.parse::<i64>() {
-            return Ok(Expr::Int(number));
-        }
-        if text.contains('.')
-            && let Ok(number) = text.parse::<f64>()
-        {
-            return Ok(Expr::Float(number));
-        }
-        if is_ident(text) {
-            return Ok(Expr::Var(text.to_string()));
-        }
-        return Err(ParseError {
-            line: word.line,
-            message: format!("unexpected `{text}` in expression"),
-        });
-    }
-    match word.parts.as_slice() {
-        [Part::Text(text)] => Ok(Expr::Str(text.clone())),
-        parts => Ok(Expr::Template(parts.to_vec())),
-    }
-}
-
 fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::Binary {
         op,
@@ -147,7 +79,11 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
-fn parse_expr_snippet(text: &str, line: usize) -> Result<Expr, ParseError> {
+fn parse_expr_snippet(
+    text: &str,
+    line: usize,
+    interner: &mut Interner,
+) -> Result<Expr, ParseError> {
     let tokens = lex(text).map_err(|mut error| {
         error.line = line;
         error
@@ -156,6 +92,7 @@ fn parse_expr_snippet(text: &str, line: usize) -> Result<Expr, ParseError> {
         tokens,
         pos: 0,
         last_line: line,
+        interner,
     };
     let expr = parser.parse_expr()?;
     parser.skip_separators();
@@ -168,23 +105,28 @@ fn parse_expr_snippet(text: &str, line: usize) -> Result<Expr, ParseError> {
     Ok(expr)
 }
 
-pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
+pub fn parse(source: &str) -> Result<Program, ParseError> {
     let tokens = lex(source)?;
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        last_line: 1,
+    let mut interner = Interner::default();
+    let stmts = {
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            last_line: 1,
+            interner: &mut interner,
+        };
+        let program = parser.parse_block()?;
+        if let Some(token) = parser.peek() {
+            let line = token.line;
+            let found = describe_token(&token.kind);
+            return Err(ParseError {
+                line,
+                message: format!("unexpected {found}"),
+            });
+        }
+        program
     };
-    let program = parser.parse_block()?;
-    if let Some(token) = parser.peek() {
-        let line = token.line;
-        let found = describe_token(&token.kind);
-        return Err(ParseError {
-            line,
-            message: format!("unexpected {found}"),
-        });
-    }
-    Ok(program)
+    Ok(Program { stmts, interner })
 }
 
 fn describe_token(kind: &TokenKind) -> String {
@@ -203,10 +145,11 @@ fn describe_token(kind: &TokenKind) -> String {
     }
 }
 
-struct Parser {
+struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     last_line: usize,
+    interner: &'a mut Interner,
 }
 
 enum BracketItems {
@@ -214,7 +157,76 @@ enum BracketItems {
     Repeat(Expr, Expr),
 }
 
-impl Parser {
+impl Parser<'_> {
+fn word_to_arg(&mut self, word: &Word) -> Expr {
+    match word.parts.as_slice() {
+        [Part::Text(text)] => Expr::Str(self.interner.intern(text)),
+        [Part::Var(name)] => Expr::Var(self.interner.intern(name)),
+        parts => Expr::Template(parts.to_vec()),
+    }
+}
+
+fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
+    if !word.quoted {
+        // `!x` / `!$x` written without a space before the operand
+        let negated = match word.parts.first() {
+            Some(Part::Text(text)) => text.strip_prefix('!'),
+            _ => None,
+        };
+        if let Some(rest) = negated {
+            let parts: Vec<Part> = if rest.is_empty() {
+                word.parts[1..].to_vec()
+            } else {
+                let mut parts = word.parts.clone();
+                parts[0] = Part::Text(rest.to_string());
+                parts
+            };
+            if !parts.is_empty() {
+                let inner = self.word_to_expr(&Word {
+                    parts,
+                    quoted: false,
+                    line: word.line,
+                })?;
+                return Ok(Expr::Unary {
+                    op: UnaryOp::Not,
+                    expr: Box::new(inner),
+                });
+            }
+        }
+    }
+    if let Some(name) = word.var_name() {
+        return Ok(Expr::Var(self.interner.intern(name)));
+    }
+    if let Some(text) = word.plain() {
+        if text == "true" {
+            return Ok(Expr::Bool(true));
+        }
+        if text == "false" {
+            return Ok(Expr::Bool(false));
+        }
+        if let Ok(number) = text.parse::<i64>() {
+            return Ok(Expr::Int(number));
+        }
+        if text.contains('.')
+            && let Ok(number) = text.parse::<f64>()
+        {
+            return Ok(Expr::Float(number));
+        }
+        if is_ident(text) {
+            return Ok(Expr::Var(self.interner.intern(text)));
+        }
+        return Err(ParseError {
+            line: word.line,
+            message: format!("unexpected `{text}` in expression"),
+        });
+    }
+    match word.parts.as_slice() {
+        [Part::Text(text)] => Ok(Expr::Str(self.interner.intern(text))),
+        parts => Ok(Expr::Template(parts.to_vec())),
+    }
+}
+
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
     }
@@ -316,6 +328,11 @@ impl Parser {
             line,
             message: format!("expected {what}"),
         })
+    }
+
+    fn expect_symbol(&mut self, what: &str) -> Result<Symbol, ParseError> {
+        let name = self.expect_ident_word(what)?;
+        Ok(self.interner.intern(&name))
     }
 
     /// Parses statements until EOF or a closing `}` (left unconsumed)
@@ -475,13 +492,17 @@ impl Parser {
             }
         }
         let mut words = words.into_iter();
-        let name = word_to_arg(&words.next().expect("command has at least one word"));
-        let args = words.map(|word| word_to_arg(&word)).collect();
+        let first = words.next().expect("command has at least one word");
+        let name = self.word_to_arg(&first);
+        let mut args = Vec::new();
+        for word in words {
+            args.push(self.word_to_arg(&word));
+        }
         Ok(Stmt::Command { line, name, args })
     }
 
     fn parse_set(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let name = self.expect_ident_word("variable name after `set`")?;
+        let name = self.expect_symbol("variable name after `set`")?;
         let target = if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket)) {
             self.advance();
             let index = self.parse_expr()?;
@@ -598,7 +619,7 @@ impl Parser {
             });
         }
         self.advance();
-        let var = self.expect_ident_word("loop variable name")?;
+        let var = self.expect_symbol("loop variable name")?;
         if self.peek_keyword() != Some("in") {
             return Err(ParseError {
                 line: self.here(),
@@ -732,7 +753,7 @@ impl Parser {
             {
                 self.advance();
                 self.advance();
-                let name = self.expect_ident_word("binding name in the pattern")?;
+                let name = self.expect_symbol("binding name in the pattern")?;
                 self.expect("`)`", |kind| matches!(kind, TokenKind::RParen))?;
                 return Ok(match keyword.as_str() {
                     "Ok" => Pattern::Ok(name),
@@ -746,7 +767,7 @@ impl Parser {
     }
 
     fn parse_fn(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let name = self.expect_ident_word("function name")?;
+        let name = self.expect_symbol("function name")?;
         let params = self.parse_params()?;
 
         // Optional return type annotation: `-> Result<>`
@@ -765,7 +786,8 @@ impl Parser {
 
         self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
         let body = self.parse_block()?;
-        self.expect_close_brace(&format!("fn {name}"), line)?;
+        let name_text = self.interner.name(name).to_string();
+        self.expect_close_brace(&format!("fn {name_text}"), line)?;
         Ok(Stmt::Function {
             line,
             name,
@@ -817,7 +839,7 @@ impl Parser {
                         }
                         Some((name, rest)) => (
                             name.to_string(),
-                            Some(parse_expr_snippet(rest.trim(), line)?),
+                            Some(parse_expr_snippet(rest.trim(), line, self.interner)?),
                         ),
                         None => (text, None),
                     };
@@ -827,7 +849,8 @@ impl Parser {
                             message: format!("invalid parameter name `{name}`"),
                         });
                     }
-                    params.push(Param { name, default });
+                    let symbol = self.interner.intern(&name);
+                    params.push(Param { name: symbol, default });
                 }
                 Some(token) => {
                     return Err(ParseError {
@@ -1024,8 +1047,11 @@ impl Parser {
                         message: "expected command inside `$(...)`".into(),
                     });
                 };
-                let name = word_to_arg(&first);
-                let args = words.map(|word| word_to_arg(&word)).collect();
+                let name = self.word_to_arg(&first);
+                let mut args = Vec::new();
+                for word in words {
+                    args.push(self.word_to_arg(&word));
+                }
                 Expr::Capture {
                     line,
                     name: Box::new(name),
@@ -1144,7 +1170,7 @@ impl Parser {
                     if is_ident(object) && is_ident(method) {
                         return Ok(Expr::MethodCall {
                             line,
-                            object: Box::new(Expr::Var(object.to_string())),
+                            object: Box::new(Expr::Var(self.interner.intern(object))),
                             method: method.to_string(),
                             args,
                         });
@@ -1153,7 +1179,7 @@ impl Parser {
                 if is_ident(text) || is_namespaced(text) {
                     return Ok(Expr::Call {
                         line,
-                        name: text.to_string(),
+                        name: self.interner.intern(text),
                         args,
                     });
                 }
@@ -1161,7 +1187,7 @@ impl Parser {
             if let Some(name) = word.var_name() {
                 return Ok(Expr::Call {
                     line,
-                    name: name.to_string(),
+                    name: self.interner.intern(name),
                     args,
                 });
             }
@@ -1170,7 +1196,7 @@ impl Parser {
                     if is_ident(method) {
                         return Ok(Expr::MethodCall {
                             line,
-                            object: Box::new(Expr::Var(variable.clone())),
+                            object: Box::new(Expr::Var(self.interner.intern(variable))),
                             method: method.to_string(),
                             args,
                         });
@@ -1183,7 +1209,7 @@ impl Parser {
             });
         }
 
-        word_to_expr(&word)
+        self.word_to_expr(&word)
     }
 
     fn parse_call_args(&mut self) -> Result<Vec<Expr>, ParseError> {

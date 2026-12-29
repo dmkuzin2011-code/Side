@@ -622,7 +622,7 @@ Build from source (Rust stable, edition 2024):
 cargo build --release     # binaries: target/release/side and target/release/pack
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, how to add a language feature and the test/benchmark commands.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, how to add a language feature and the test/benchmark commands, and [GUIDE.md](GUIDE.md) for the full development cycle: writing `.side` scripts, connecting modules/packages/plugins, calling DLL/SO/DYLIB libraries and maintaining the codebase.
 
 ## License
 

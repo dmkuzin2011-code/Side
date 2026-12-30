@@ -38,6 +38,32 @@ fn float_arithmetic_and_promotion() {
 }
 
 #[test]
+fn unary_minus_without_space_negates_values_and_calls() {
+    let calls = run_program(
+        "set x = 5\n\
+         set a = -$x\n\
+         echo $a\n\
+         set f = 2.5\n\
+         set b = -$f * 2.0\n\
+         echo $b\n\
+         set n = -5\n\
+         echo $n\n\
+         fn two [] {\n\
+         return 2\n\
+         }\n\
+         set c = -two()\n\
+         echo $c\n\
+         set label = \"a-$x\"\n\
+         echo $label\n",
+    )
+    .unwrap();
+    assert_eq!(
+        calls,
+        vec!["echo -5", "echo -5.0", "echo -5", "echo -2", "echo a-5"]
+    );
+}
+
+#[test]
 fn float_and_int_compare_numerically() {
     let calls = run_program(
         "set price = 2.5\n\

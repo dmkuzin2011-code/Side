@@ -1,0 +1,4 @@
+[package]
+name = "math"
+version = "0.1.0"
+description = "Trigonometry, roots and rounding for Side, written in pure Side"

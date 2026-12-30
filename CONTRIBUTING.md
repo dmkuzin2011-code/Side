@@ -66,7 +66,7 @@ side pkg add url ./packages/url
 side pkg add base64 ./packages/base64
 ```
 
-Each package is a folder with a `side.toml` manifest and a `<name>.side` entry point; `#include super::<name>` loads it from `.venv`. The current collection contains `json` (parse/stringify), `url` (parse, query strings, percent-encoding) and `base64` (encode/decode).
+Each package is a folder with a `side.toml` manifest and a `<name>.side` entry point; `#include super::<name>` loads it from `.venv`. The current collection contains `json` (parse/stringify), `url` (parse, query strings, percent-encoding), `base64` (encode/decode) and `math` (trigonometry, roots, rounding).
 
 To contribute a package:
 
@@ -76,7 +76,7 @@ To contribute a package:
 4. Add a test to `src/dispatcher/siderunner/test/interpreter/packages.rs` and run `cargo test packages`.
 5. Add `packages/<name>/README.md` (install, usage, API, errors) and an icon in `packages/<name>/assets/`; keep the header image `<img src="assets/<Icon>.png" width=160 height=160>` centered like in the existing modules.
 
-See each module README — [`json`](packages/json/README.md), [`url`](packages/url/README.md), [`base64`](packages/base64/README.md) — for the API, examples and conventions.
+See each module README — [`json`](packages/json/README.md), [`url`](packages/url/README.md), [`base64`](packages/base64/README.md), [`math`](packages/math/README.md) — for the API, examples and conventions.
 
 ## Plugins
 

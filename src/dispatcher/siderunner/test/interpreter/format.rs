@@ -66,6 +66,16 @@ fn formatter_handles_functions_match_and_collections() {
 }
 
 #[test]
+fn formatter_keeps_extern_blocks() {
+    let source = "extern \"mathlib\" {\nfn add( a: int64 , b: int64 )->int64;\nfn touch(a:int32);\n}\n";
+    let expected = "extern \"mathlib\" {\n    fn add(a: int64, b: int64) -> int64;\n    fn touch(a:int32);\n}\n";
+    assert_eq!(format(source), expected);
+    let source = "extern \"libs/math.dll\" as math {\nfn add(a: int64, b: int64) -> int64;\n}\n";
+    let expected = "extern \"libs/math.dll\" as math {\n    fn add(a: int64, b: int64) -> int64;\n}\n";
+    assert_eq!(format(source), expected);
+}
+
+#[test]
 fn formatter_keeps_comments_includes_and_blank_lines() {
     let source = "#include   std::io\n\n\n# top comment\nset x = 1; # trailing\n\n\nset y = 2;\n# end\n\n";
     let expected = "#include std::io\n\n# top comment\nset x = 1; # trailing\n\nset y = 2;\n# end\n";

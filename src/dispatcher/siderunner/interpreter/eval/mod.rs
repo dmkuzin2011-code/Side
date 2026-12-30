@@ -10,9 +10,13 @@ use std::rc::Rc;
 
 use regex::Regex;
 
-use super::ast::{BinaryOp, Expr, Interner, LValue, Param, Pattern, Program, Stmt, Symbol, UnaryOp};
+use super::ast::{
+    BinaryOp, Expr, ExternFn, ExternType, Interner, LValue, Param, Pattern, Program, Stmt, Symbol,
+    UnaryOp,
+};
 use super::lexer::Part;
 use super::modules::SourceMap;
+use super::stdlib::native::{self, ExternLibrary};
 use super::value::{FileHandle, FileMode, StdResult, Value};
 
 /// Identity-style hasher for interned symbols: avoids SipHash on every variable access
@@ -185,6 +189,8 @@ pub fn execute_with_context(
         runner,
         variables: SymbolMap::default(),
         functions,
+        externs: HashMap::new(),
+        extern_functions: HashMap::new(),
         last_status: Cell::new(0),
         args: args.to_vec(),
         source_map,
@@ -264,6 +270,8 @@ struct Interpreter<'a> {
     runner: &'a mut dyn CommandRunner,
     variables: SymbolMap<Value>,
     functions: SymbolMap<Rc<Function>>,
+    externs: HashMap<String, Rc<RefCell<ExternLibrary>>>,
+    extern_functions: HashMap<String, (Rc<RefCell<ExternLibrary>>, ExternFn)>,
     last_status: Cell<i64>,
     args: Vec<String>,
     source_map: &'a SourceMap,
@@ -438,6 +446,33 @@ impl Interpreter<'_> {
                 Ok(Flow::Next)
             }
             Stmt::Function { .. } => Ok(Flow::Next),
+            Stmt::Extern {
+                line,
+                library,
+                namespace,
+                functions,
+            } => {
+                let namespace = namespace
+                    .clone()
+                    .unwrap_or_else(|| extern_namespace(library));
+                let handle = match self.externs.get(&namespace) {
+                    Some(handle) => handle.clone(),
+                    None => {
+                        let loaded = ExternLibrary::load(library)
+                            .map_err(|message| RuntimeError::new(*line, message))?;
+                        let handle = Rc::new(RefCell::new(loaded));
+                        self.externs.insert(namespace.clone(), handle.clone());
+                        handle
+                    }
+                };
+                for function in functions {
+                    let full_name =
+                        format!("{namespace}::{}", self.interner.name(function.name));
+                    self.extern_functions
+                        .insert(full_name, (handle.clone(), function.clone()));
+                }
+                Ok(Flow::Next)
+            }
             Stmt::Return { line, value } => {
                 let value = match value {
                     Some(expr) => self.eval(expr, *line)?,
@@ -680,6 +715,16 @@ impl Interpreter<'_> {
                 method,
                 args,
             } => {
+                if let Expr::Var(symbol) = &**object
+                    && self.interner.name(*symbol) == "Buffer"
+                    && !self.variables.contains_key(symbol)
+                {
+                    let mut values = Vec::with_capacity(args.len());
+                    for arg in args {
+                        values.push(self.eval(arg, *method_line)?);
+                    }
+                    return self.call_buffer_static(*method_line, method, values);
+                }
                 let object = self.eval(object, *method_line)?;
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -730,6 +775,12 @@ impl Interpreter<'_> {
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
         let interner = self.interner;
+        let full_name = interner.name(name);
+        if full_name.contains("::")
+            && let Some((library, function)) = self.extern_functions.get(full_name).cloned()
+        {
+            return self.call_extern(line, &library, &function, args);
+        }
         if let Some(function) = self.functions.get(&name).cloned() {
             if Some(name) == self.main_sym {
                 self.called_main = true;
@@ -794,6 +845,34 @@ impl Interpreter<'_> {
             };
         }
         self.call_builtin(line, interner.name(name), args)
+    }
+
+    fn call_extern(
+        &mut self,
+        line: usize,
+        library: &Rc<RefCell<ExternLibrary>>,
+        function: &ExternFn,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        let symbol = self.interner.name(function.name).to_string();
+        if args.len() != function.params.len() {
+            return Err(RuntimeError::new(
+                line,
+                format!(
+                    "`{symbol}` expects {} argument(s), got {}",
+                    function.params.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let param_names: Vec<(&str, ExternType)> = function
+            .params
+            .iter()
+            .map(|(name, ty)| (self.interner.name(*name), *ty))
+            .collect();
+        let library = library.borrow();
+        native::call_extern(&library, &symbol, &param_names, function.ret, &args)
+            .map_err(|message| RuntimeError::new(line, message))
     }
 
     /// Calls a plugin hook when the script defines one, passing the run context dict
@@ -920,6 +999,29 @@ impl Interpreter<'_> {
         }
         error
     }
+}
+
+/// Namespace for `extern "…"` calls: a bare name is used as-is, a path becomes
+/// the file stem with non-identifier characters replaced by `_`
+fn extern_namespace(spec: &str) -> String {
+    let is_ident = {
+        let mut chars = spec.chars();
+        matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+            && chars.all(|c| c.is_alphanumeric() || c == '_')
+    };
+    if is_ident {
+        return spec.to_string();
+    }
+    let file = spec.rsplit(['/', '\\']).next().unwrap_or(spec);
+    let stem = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(file);
+    let mut namespace: String = stem
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if namespace.is_empty() || namespace.starts_with(|c: char| c.is_ascii_digit()) {
+        namespace.insert(0, '_');
+    }
+    namespace
 }
 
 mod builtins;

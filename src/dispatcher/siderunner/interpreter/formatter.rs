@@ -62,6 +62,7 @@ fn is_keyword(word: &str) -> bool {
             | "switch"
             | "case"
             | "match"
+            | "extern"
             | "return"
             | "break"
             | "continue"
@@ -111,6 +112,7 @@ fn is_reserved_name(word: &str) -> bool {
                 | "bool"
                 | "typeof"
                 | "File"
+                | "Buffer"
                 | "env"
                 | "env_or"
                 | "spawn"
@@ -679,6 +681,19 @@ fn render_expression(tokens: &[Tok], dollar: bool, known: &HashSet<String>) -> S
                 fn_params_next = false;
             }
             Tok::Word(word) => {
+                if let Some(rest) = word.strip_prefix("->").filter(|rest| !rest.is_empty()) {
+                    let space = !matches!(
+                        prev,
+                        Prev::Start | Prev::LParen | Prev::LBracketCompact
+                    );
+                    push_space(&mut out, space);
+                    out.push_str("-> ");
+                    out.push_str(rest);
+                    prev = Prev::Word;
+                    prev_word = Some(word.clone());
+                    fn_params_next = false;
+                    continue;
+                }
                 if is_op(word) {
                     let space = !matches!(
                         prev,

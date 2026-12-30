@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use super::stdlib::buffer::BufferHandle;
 use super::stdlib::native::LibraryHandle;
 use super::stdlib::net::{ConnectionHandle, ListenerHandle};
 
@@ -101,6 +102,7 @@ pub enum Value {
     Listener(Rc<RefCell<ListenerHandle>>),
     Connection(Rc<RefCell<ConnectionHandle>>),
     Library(Rc<RefCell<LibraryHandle>>),
+    Buffer(Rc<RefCell<BufferHandle>>),
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +166,7 @@ impl PartialEq for Value {
             (Value::Listener(a), Value::Listener(b)) => Rc::ptr_eq(a, b),
             (Value::Connection(a), Value::Connection(b)) => Rc::ptr_eq(a, b),
             (Value::Library(a), Value::Library(b)) => Rc::ptr_eq(a, b),
+            (Value::Buffer(a), Value::Buffer(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -200,7 +203,8 @@ impl Value {
             | Value::Process(_)
             | Value::Listener(_)
             | Value::Connection(_)
-            | Value::Library(_) => true,
+            | Value::Library(_)
+            | Value::Buffer(_) => true,
         }
     }
 
@@ -237,6 +241,10 @@ impl Value {
                 format!("Connection({})", connection.borrow().peer_addr)
             }
             Value::Library(library) => format!("Library({})", library.borrow().path),
+            Value::Buffer(buffer) => match buffer.borrow().size() {
+                Ok(size) => format!("Buffer({size})"),
+                Err(_) => "Buffer(freed)".into(),
+            },
         }
     }
 
@@ -259,6 +267,7 @@ impl Value {
             Value::Listener(_) => "listener",
             Value::Connection(_) => "connection",
             Value::Library(_) => "library",
+            Value::Buffer(_) => "buffer",
         }
     }
 }

@@ -1,6 +1,9 @@
 use std::fmt;
 
-use super::ast::{BinaryOp, Expr, Interner, LValue, Param, Pattern, Program, Stmt, Symbol, UnaryOp};
+use super::ast::{
+    BinaryOp, Expr, ExternFn, ExternType, Interner, LValue, Param, Pattern, Program, Stmt, Symbol,
+    UnaryOp,
+};
 use super::lexer::{Part, Token, TokenKind, Word, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,6 +369,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("match") => Some("match"),
             Some("set") => Some("set"),
             Some("fn") => Some("fn"),
+            Some("extern") => Some("extern"),
             Some("return") => Some("return"),
             Some("break") => Some("break"),
             Some("continue") => Some("continue"),
@@ -403,6 +407,10 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("fn") => {
                 self.advance();
                 self.parse_fn(line)
+            }
+            Some("extern") => {
+                self.advance();
+                self.parse_extern(line)
             }
             Some("return") => {
                 self.advance();
@@ -793,6 +801,176 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             name,
             params,
             body,
+        })
+    }
+
+    /// Parses `extern "mathlib" { fn add(a: int64, b: int64) -> int64; … }`
+    fn parse_extern(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        let Some(word) = self.peek_plain().cloned() else {
+            return Err(ParseError {
+                line: self.here(),
+                message: "expected a library name after `extern`".into(),
+            });
+        };
+        let library = word.raw_text();
+        self.advance();
+        if library.is_empty() {
+            return Err(ParseError {
+                line,
+                message: "expected a library name after `extern`".into(),
+            });
+        }
+
+        let mut namespace = None;
+        if self.peek_keyword() == Some("as") {
+            self.advance();
+            namespace = Some(self.expect_ident_word("library alias after `as`")?);
+        }
+
+        self.expect("`{`", |kind| matches!(kind, TokenKind::LBrace))?;
+        let mut functions = Vec::new();
+        loop {
+            self.skip_separators();
+            match self.peek().map(|token| &token.kind) {
+                None => {
+                    return Err(ParseError {
+                        line,
+                        message: "expected `}` to close `extern`".into(),
+                    });
+                }
+                Some(TokenKind::RBrace) => {
+                    self.advance();
+                    break;
+                }
+                _ => {}
+            }
+            let fn_line = self.here();
+            if self.peek_keyword() != Some("fn") {
+                return Err(ParseError {
+                    line: fn_line,
+                    message: "expected `fn` inside `extern`".into(),
+                });
+            }
+            self.advance();
+            let name = self.expect_symbol("extern function name")?;
+            self.expect("`(`", |kind| matches!(kind, TokenKind::LParen))?;
+
+            let mut params_text = String::new();
+            loop {
+                let Some(token) = self.peek().cloned() else {
+                    return Err(ParseError {
+                        line: fn_line,
+                        message: "expected `)` to close extern parameters".into(),
+                    });
+                };
+                match token.kind {
+                    TokenKind::RParen => {
+                        self.advance();
+                        break;
+                    }
+                    TokenKind::Comma => {
+                        self.advance();
+                        params_text.push(',');
+                    }
+                    TokenKind::Newline => {
+                        self.advance();
+                    }
+                    TokenKind::Word(word) => {
+                        self.advance();
+                        if !params_text.is_empty() && !params_text.ends_with(',') {
+                            params_text.push(' ');
+                        }
+                        params_text.push_str(&word.raw_text());
+                    }
+                    other => {
+                        return Err(ParseError {
+                            line: token.line,
+                            message: format!(
+                                "unexpected {} in extern parameters",
+                                describe_token(&other)
+                            ),
+                        });
+                    }
+                }
+            }
+
+            let mut params = Vec::new();
+            for part in params_text.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                let Some((param_name, param_type)) = part.split_once(':') else {
+                    return Err(ParseError {
+                        line: fn_line,
+                        message: format!("expected `name: type` in parameter `{part}`"),
+                    });
+                };
+                let param_name = param_name.trim();
+                let param_type = param_type.trim();
+                if !is_ident(param_name) {
+                    return Err(ParseError {
+                        line: fn_line,
+                        message: format!("invalid parameter name `{param_name}`"),
+                    });
+                }
+                let ty = self.parse_extern_type(param_type, fn_line)?;
+                if ty == ExternType::Void {
+                    return Err(ParseError {
+                        line: fn_line,
+                        message: "`void` is not a valid parameter type".into(),
+                    });
+                }
+                params.push((self.interner.intern(param_name), ty));
+            }
+
+            let mut ret = ExternType::Void;
+            if let Some(word) = self.peek_keyword().map(str::to_string) {
+                if word == "->" {
+                    self.advance();
+                    let Some(type_word) = self.peek_plain().and_then(|w| w.plain()).map(str::to_string)
+                    else {
+                        return Err(ParseError {
+                            line: fn_line,
+                            message: "expected a return type after `->`".into(),
+                        });
+                    };
+                    self.advance();
+                    ret = self.parse_extern_type(&type_word, fn_line)?;
+                } else if let Some(rest) = word.strip_prefix("->") {
+                    self.advance();
+                    ret = self.parse_extern_type(rest, fn_line)?;
+                }
+            }
+            if ret == ExternType::Buffer {
+                return Err(ParseError {
+                    line: fn_line,
+                    message: "`Buffer` cannot be returned by an extern function; use `ptr`".into(),
+                });
+            }
+            if !self.at_statement_boundary() {
+                return Err(ParseError {
+                    line: self.here(),
+                    message: "expected `;` or end of line after extern declaration".into(),
+                });
+            }
+            functions.push(ExternFn { name, params, ret });
+        }
+
+        Ok(Stmt::Extern {
+            line,
+            library,
+            namespace,
+            functions,
+        })
+    }
+
+    fn parse_extern_type(&self, text: &str, line: usize) -> Result<ExternType, ParseError> {
+        ExternType::parse(text).ok_or_else(|| ParseError {
+            line,
+            message: format!(
+                "unknown extern type `{text}` (expected int8…int64, uint8…uint64, float32, float64, bool, string, ptr, Buffer or void)"
+            ),
         })
     }
 

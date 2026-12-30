@@ -605,7 +605,7 @@ fn headers_dict(headers: Vec<(String, String)>) -> Value {
     Value::Dict(Rc::new(RefCell::new(map)))
 }
 
-fn int_kind_by_name(name: &str) -> Option<IntKind> {
+pub(super) fn int_kind_by_name(name: &str) -> Option<IntKind> {
     match name {
         "int8" => Some(IntKind::I8),
         "int16" => Some(IntKind::I16),
@@ -619,7 +619,7 @@ fn int_kind_by_name(name: &str) -> Option<IntKind> {
     }
 }
 
-fn value_to_i128(value: &Value) -> Result<i128, String> {
+pub(super) fn value_to_i128(value: &Value) -> Result<i128, String> {
     match value {
         Value::Int(n) => Ok(*n as i128),
         Value::TypedInt(n, _) => Ok(*n),
@@ -634,7 +634,7 @@ fn value_to_i128(value: &Value) -> Result<i128, String> {
     }
 }
 
-fn value_to_f64(value: &Value) -> Result<f64, String> {
+pub(super) fn value_to_f64(value: &Value) -> Result<f64, String> {
     match value {
         Value::Int(n) => Ok(*n as f64),
         Value::TypedInt(n, _) => Ok(*n as f64),

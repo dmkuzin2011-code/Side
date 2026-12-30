@@ -214,3 +214,52 @@ echo $bad2_err;
         ]
     );
 }
+
+#[test]
+fn math_package_computes_trigonometry_roots_and_rounding() {
+    let script = r#"
+set s = math_sin(1.0);
+set c = math_cos(1.0);
+echo $s $c;
+set sixth = math_sin(math_pi() / 6.0);
+echo $sixth;
+set t = math_tan(1.0);
+set q = math_cot(1.0);
+echo $t $q;
+set r = math_sqrt(2.0);
+set r9 = math_sqrt(9.0);
+echo $r $r9;
+set f = math_rsqrt(4.0);
+echo $f;
+set tr = math_trunc(-2.7);
+set fl = math_floor(-2.7);
+set ce = math_ceil(-2.7);
+set ro = math_round(-2.5);
+echo $tr $fl $ce $ro;
+set fr = math_frac(-2.7);
+echo $fr;
+set hy = math_hypot(3.0, 4.0);
+echo $hy;
+set bad = math_sqrt(-1.0);
+set isn = math_is_nan($bad);
+echo $isn;
+set pole = math_cot(0.0);
+echo $pole;
+"#;
+    let calls = run_package_program("math", script);
+    assert_eq!(
+        calls,
+        vec![
+            "echo 0.8414709848078965 0.5403023058681397",
+            "echo 0.49999999999999994",
+            "echo 1.5574077246549025 0.6420926159343306",
+            "echo 1.414213562373095 3.0",
+            "echo 0.4999978542327881",
+            "echo -2.0 -3.0 -2.0 -3.0",
+            "echo -0.7000000000000002",
+            "echo 5.0",
+            "echo true",
+            "echo inf",
+        ]
+    );
+}

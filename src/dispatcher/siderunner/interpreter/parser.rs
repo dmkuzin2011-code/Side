@@ -171,17 +171,21 @@ fn word_to_arg(&mut self, word: &Word) -> Expr {
 
 fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     if !word.quoted {
-        // `!x` / `!$x` written without a space before the operand
-        let negated = match word.parts.first() {
-            Some(Part::Text(text)) => text.strip_prefix('!'),
+        // `!x` / `!$x` and `-x` / `-$x` written without a space before the operand
+        let prefix = match word.parts.first() {
+            Some(Part::Text(text)) => match text.chars().next() {
+                Some('!') => Some((UnaryOp::Not, text[1..].to_string())),
+                Some('-') => Some((UnaryOp::Negate, text[1..].to_string())),
+                _ => None,
+            },
             _ => None,
         };
-        if let Some(rest) = negated {
+        if let Some((op, rest)) = prefix {
             let parts: Vec<Part> = if rest.is_empty() {
                 word.parts[1..].to_vec()
             } else {
                 let mut parts = word.parts.clone();
-                parts[0] = Part::Text(rest.to_string());
+                parts[0] = Part::Text(rest);
                 parts
             };
             if !parts.is_empty() {
@@ -191,7 +195,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                     line: word.line,
                 })?;
                 return Ok(Expr::Unary {
-                    op: UnaryOp::Not,
+                    op,
                     expr: Box::new(inner),
                 });
             }
@@ -1344,6 +1348,18 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             self.advance();
             let args = self.parse_call_args()?;
             if let Some(text) = word.plain() {
+                if let Some(rest) = text.strip_prefix('-')
+                    && (is_ident(rest) || is_namespaced(rest))
+                {
+                    return Ok(Expr::Unary {
+                        op: UnaryOp::Negate,
+                        expr: Box::new(Expr::Call {
+                            line,
+                            name: self.interner.intern(rest),
+                            args,
+                        }),
+                    });
+                }
                 if let Some((object, method)) = text.rsplit_once('.') {
                     if is_ident(object) && is_ident(method) {
                         return Ok(Expr::MethodCall {

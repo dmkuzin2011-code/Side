@@ -1,0 +1,251 @@
+# math.side — trigonometry, roots and rounding written in Side.
+#
+#   #include super::math
+#   set s = math_sin(math_pi() / 6.0);      # 0.49999999999999994
+#   set c = math_cos(0.0);                  # 1.0
+#   set t = math_tan(1.0);                  # 1.5574077246549023
+#   set q = math_cot(1.0);                  # 0.6420926159343306
+#   set r = math_sqrt(2.0);                 # 1.4142135623730951
+#   set f = math_rsqrt(4.0);                # 0.4999978542327881 (Quake III)
+#   set n = math_trunc(-2.7);               # -2.0
+#
+# Trigonometry uses range reduction by the period 2*pi, symmetry folding
+# into [-pi/2, pi/2] and a Taylor series with 14-15 terms, which gives
+# double precision (~1e-14) for |x| up to about 1e6.
+
+fn math_pi [] {
+    return 3.141592653589793;
+}
+
+fn math_tau [] {
+    return 6.283185307179586;
+}
+
+fn math_e [] {
+    return 2.718281828459045;
+}
+
+fn math_abs [x] {
+    if [ $x < 0 ] {
+        return - $x;
+    }
+    return $x;
+}
+
+fn math_min [a; b] {
+    if [ $a < $b ] {
+        return $a;
+    }
+    return $b;
+}
+
+fn math_max [a; b] {
+    if [ $a > $b ] {
+        return $a;
+    }
+    return $b;
+}
+
+fn math_nan [] {
+    set buf = Buffer.alloc(8);
+    $buf.write_i64(0, 9221120237041090560); # 0x7ff8000000000000: quiet NaN
+    return float($buf.read_f64(0));
+}
+
+fn math_inf [] {
+    set buf = Buffer.alloc(8);
+    $buf.write_i64(0, 9218868437227405312); # 0x7ff0000000000000: +infinity
+    return float($buf.read_f64(0));
+}
+
+fn math_is_nan [x] {
+    return $x != $x;
+}
+
+fn math_is_finite [x] {
+    return $x - $x == 0.0;
+}
+
+# Drops the fractional part, rounding toward zero: -2.7 -> -2.0, 2.7 -> 2.0
+fn math_trunc [x] {
+    if [ ! math_is_finite($x) ] {
+        return $x;
+    }
+    return float(int($x));
+}
+
+fn math_floor [x] {
+    if [ ! math_is_finite($x) ] {
+        return $x;
+    }
+    set truncated = float(int($x));
+    if [ $truncated > $x ] {
+        return $truncated - 1.0;
+    }
+    return $truncated;
+}
+
+fn math_ceil [x] {
+    if [ ! math_is_finite($x) ] {
+        return $x;
+    }
+    set truncated = float(int($x));
+    if [ $truncated < $x ] {
+        return $truncated + 1.0;
+    }
+    return $truncated;
+}
+
+fn math_round [x] {
+    if [ ! math_is_finite($x) ] {
+        return $x;
+    }
+    if [ $x >= 0.0 ] {
+        return math_floor($x + 0.5);
+    }
+    return math_ceil($x - 0.5);
+}
+
+fn math_frac [x] {
+    if [ ! math_is_finite($x) ] {
+        return math_nan();
+    }
+    return $x - math_trunc($x);
+}
+
+# sin(x): reduce x to [-pi, pi], fold into [-pi/2, pi/2], then Taylor series
+fn math_sin [x] {
+    if [ ! math_is_finite($x) ] {
+        return math_nan();
+    }
+    set pi = 3.141592653589793;
+    set period = 2.0 * $pi;
+    set angle = $x - $period * math_floor($x / $period + 0.5);
+    if [ $angle > $pi / 2.0 ] {
+        set angle = $pi - $angle;
+    }
+    if [ $angle < - $pi / 2.0 ] {
+        set angle = - $pi - $angle;
+    }
+    set x2 = $angle * $angle;
+    set term = $angle;
+    set sum = $angle;
+    set n = 1;
+    while [ $n < 14 ] {
+        set term = - $term * $x2 / float((2 * $n) * (2 * $n + 1));
+        set sum = $sum + $term;
+        set n = $n + 1;
+    }
+    return $sum;
+}
+
+# cos(x): same reduction, but folding flips the sign instead of the angle
+fn math_cos [x] {
+    if [ ! math_is_finite($x) ] {
+        return math_nan();
+    }
+    set pi = 3.141592653589793;
+    set period = 2.0 * $pi;
+    set angle = $x - $period * math_floor($x / $period + 0.5);
+    set sign = 1.0;
+    if [ $angle > $pi / 2.0 ] {
+        set angle = $pi - $angle;
+        set sign = -1.0;
+    }
+    if [ $angle < - $pi / 2.0 ] {
+        set angle = - $pi - $angle;
+        set sign = -1.0;
+    }
+    set x2 = $angle * $angle;
+    set term = 1.0;
+    set sum = 1.0;
+    set n = 1;
+    while [ $n < 15 ] {
+        set term = - $term * $x2 / float((2 * $n - 1) * (2 * $n));
+        set sum = $sum + $term;
+        set n = $n + 1;
+    }
+    return $sum * $sign;
+}
+
+fn math_tan [x] {
+    set cosine = math_cos($x);
+    if [ $cosine == 0.0 ] {
+        return math_nan();
+    }
+    return math_sin($x) / $cosine;
+}
+
+fn math_cot [x] {
+    set sine = math_sin($x);
+    if [ $sine == 0.0 ] {
+        if [ math_cos($x) < 0.0 ] {
+            return 0.0 - math_inf();
+        }
+        return math_inf();
+    }
+    return math_cos($x) / $sine;
+}
+
+# sqrt(x): exponent-halving bit guess, then 6 Newton iterations
+fn math_sqrt [x] {
+    if [ math_is_nan($x) ] {
+        return $x;
+    }
+    if [ $x < 0.0 ] {
+        return math_nan();
+    }
+    if [ $x == 0.0 ] {
+        return 0.0;
+    }
+    if [ $x == math_inf() ] {
+        return $x;
+    }
+    set buf = Buffer.alloc(8);
+    $buf.write_f64(0, $x);
+    set bits = $buf.read_i64(0);
+    set guess = 2303591209400008704 + $bits / 2; # 0x1ff8000000000000 = 511.5 * 2^52
+    $buf.write_i64(0, $guess);
+    set y = $buf.read_f64(0);
+    set n = 0;
+    while [ $n < 6 ] {
+        set y = 0.5 * ($y + $x / $y);
+        set n = $n + 1;
+    }
+    return $y;
+}
+
+# Quake III fast inverse square root (0x5f3759df, two Newton iterations),
+# computed in single precision through a 4-byte Buffer
+fn math_rsqrt [x] {
+    if [ math_is_nan($x) ] {
+        return $x;
+    }
+    if [ $x < 0.0 ] {
+        return math_nan();
+    }
+    if [ $x == 0.0 ] {
+        return math_inf();
+    }
+    if [ $x > 3.4028234663852886e38 ] {
+        return 0.0;
+    }
+    if [ $x < 1.1754943508222875e-38 ] {
+        return math_inf();
+    }
+    set buf = Buffer.alloc(4);
+    $buf.write_f32(0, $x);
+    set bits = $buf.read_i32(0);
+    set guess = 1597463007 - $bits / 2; # 0x5f3759df, the Quake III magic
+    $buf.write_i32(0, $guess);
+    set y = float($buf.read_f32(0));
+    set half = $x * 0.5;
+    set y = $y * (1.5 - $half * $y * $y);
+    set y = $y * (1.5 - $half * $y * $y);
+    $buf.write_f32(0, $y);
+    return float($buf.read_f32(0));
+}
+
+fn math_hypot [a; b] {
+    return math_sqrt($a * $a + $b * $b);
+}

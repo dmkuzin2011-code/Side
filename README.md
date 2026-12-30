@@ -404,7 +404,7 @@ Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`
 
 ### Packages
 
-Official packages live in [`packages/`](packages/): [`json`](packages/json/README.md) (parse/stringify), [`url`](packages/url/README.md) (parse, query strings, percent-encoding) and [`base64`](packages/base64/README.md) (encode/decode).
+Official packages live in [`packages/`](packages/): [`json`](packages/json/README.md) (parse/stringify), [`url`](packages/url/README.md) (parse, query strings, percent-encoding), [`base64`](packages/base64/README.md) (encode/decode) and [`math`](packages/math/README.md) (trigonometry, roots including Quake III `rsqrt`, rounding).
 
 `side pkg` installs modules into `.venv` and records them in `side.lock`:
 

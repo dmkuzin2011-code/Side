@@ -160,6 +160,77 @@ pub struct Param {
     pub default: Option<Expr>,
 }
 
+/// C ABI types used by `extern` declarations
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternType {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Bool,
+    Str,
+    Ptr,
+    Buffer,
+    Void,
+}
+
+impl ExternType {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "int8" | "i8" => Self::I8,
+            "int16" | "i16" => Self::I16,
+            "int32" | "i32" => Self::I32,
+            "int64" | "i64" => Self::I64,
+            "uint8" | "u8" => Self::U8,
+            "uint16" | "u16" => Self::U16,
+            "uint32" | "u32" => Self::U32,
+            "uint64" | "u64" => Self::U64,
+            "float32" | "f32" => Self::F32,
+            "float64" | "float" | "f64" => Self::F64,
+            "bool" => Self::Bool,
+            "string" | "str" => Self::Str,
+            "ptr" | "pointer" => Self::Ptr,
+            "Buffer" | "buffer" => Self::Buffer,
+            "void" => Self::Void,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::I8 => "int8",
+            Self::I16 => "int16",
+            Self::I32 => "int32",
+            Self::I64 => "int64",
+            Self::U8 => "uint8",
+            Self::U16 => "uint16",
+            Self::U32 => "uint32",
+            Self::U64 => "uint64",
+            Self::F32 => "float32",
+            Self::F64 => "float64",
+            Self::Bool => "bool",
+            Self::Str => "string",
+            Self::Ptr => "ptr",
+            Self::Buffer => "Buffer",
+            Self::Void => "void",
+        }
+    }
+}
+
+/// One function signature inside an `extern` block
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFn {
+    pub name: Symbol,
+    pub params: Vec<(Symbol, ExternType)>,
+    pub ret: ExternType,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LValue {
     Var(Symbol),
@@ -218,6 +289,14 @@ pub enum Stmt {
         name: Symbol,
         params: Vec<Param>,
         body: Vec<Stmt>,
+    },
+    Extern {
+        line: usize,
+        /// Library path or bare name as written in `extern "…"`
+        library: String,
+        /// Optional namespace from `as name`; derived from the library name otherwise
+        namespace: Option<String>,
+        functions: Vec<ExternFn>,
     },
     Return {
         line: usize,

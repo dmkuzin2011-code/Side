@@ -573,6 +573,61 @@ set half = lib.call_f32("half32", 8.0);    # float32, 4.0
 lib.call_void("reset", 0);
 ```
 
+#### Typed `extern` declarations
+
+Instead of calling through `lib.call*`, describe the C signatures once and call them by name. The library is loaded when the `extern` block runs, and every call converts its arguments to the declared C types — up to 16 integer/pointer arguments (enough for wide Win32 APIs like `CreateWindowExA`), or up to 8 when floats are mixed in:
+
+```side
+extern "mathlib" {
+    fn add(a: int64, b: int64) -> int64;
+    fn half(x: float64) -> float64;
+    fn greet(name: string) -> string;
+    fn touch(a: int32);
+}
+
+set sum = mathlib::add(2, 3);
+set h = mathlib::half(8.0);
+print($sum, $h, mathlib::greet("Side"));
+```
+
+- Types: `int8`…`int64`, `uint8`…`uint64`, `float32`, `float64` (alias `float`), `bool`, `string` (`const char *`), `ptr` (raw address, `void *`), `Buffer` (passes the buffer's data pointer) and `void` (return only; omit `->` for `void`).
+- A bare name like `"mathlib"` is looked up as `mathlib.dll` (`.so` / `.dylib` on other platforms) in the current directory, the `side` binary's directory and its `bin/` / `lib/` folders, and the `.venv` package folders (`.venv/`, `.venv/lib/` and `.venv/<package>/`); a path (`"./libs/math.dll"`) is used as-is.
+- The call namespace defaults to the library name, or to the file stem for paths (`"libs/math.dll"` → `math`); use `as name` to choose it explicitly: `extern "libs/math.dll" as math { … }`.
+- The library is loaded when the `extern` block runs, so a missing library fails at the declaration with the tried paths; a missing symbol fails at the call.
+- Returned integers keep their declared width (`int32` returns an `int32` value), `string` results are copied and not freed (same as `call_text`), and `ptr` returns the raw address as `int`.
+
+#### Buffers
+
+`Buffer` is a fixed-size block of zeroed memory that can be read, written and passed to C functions:
+
+```side
+set buf = Buffer.alloc(16);
+buf.write_str(0, "hello");            # UTF-8 plus a trailing NUL when there is room
+print(buf.read_str(0), buf.size());   # hello 16
+
+set raw = Buffer.from([1, 2, 3, 4]);  # or Buffer.from("abc")
+print(raw.read_u8(2));                # 3
+raw.free();
+```
+
+| Method | Description |
+| --- | --- |
+| `Buffer.alloc(size)` | zeroed buffer of `size` bytes |
+| `Buffer.from(value)` | buffer copied from a string (UTF-8 bytes) or a vec of byte values |
+| `buf.size()` / `buf.len()` | length in bytes |
+| `buf.ptr()` | memory address as `int` (errors after `free()`) |
+| `buf.free()` | releases memory; later reads, writes and `ptr()` fail with `buffer is freed` |
+| `buf.read_i8` … `buf.read_u64(offset)` | fixed-width integer, little-endian |
+| `buf.write_i8` … `buf.write_u64(offset, value)` | writes a fixed-width integer, little-endian |
+| `buf.read_f32` / `buf.read_f64(offset)`, `buf.write_f32` / `buf.write_f64(offset, value)` | little-endian floats |
+| `buf.read_str(offset)` | UTF-8 string up to the first NUL or the end of the buffer |
+| `buf.write_str(offset, text)` | writes text and a trailing NUL if it fits, returns bytes written |
+| `buf.read_bytes(offset, len)` | `vec` of byte values |
+| `buf.write_bytes(offset, value)` | accepts a string or a vec of byte values, returns bytes written |
+| `buf.to_str()` | the whole buffer as a lossy UTF-8 string |
+
+Reads and writes are bounds-checked (`out of bounds for buffer of N bytes`). An `extern` function declared with a `Buffer` parameter receives the buffer's data pointer, and `Buffer` values are also accepted by `lib.call*` as their pointer. Freed memory is never used after `free()` by the interpreter itself — the library must not keep the pointer past `buf.free()`.
+
 ## Docker
 
 Build an image with `side` (and `pack`) inside:

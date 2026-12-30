@@ -1,7 +1,9 @@
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
+use super::super::stdlib::buffer::BufferHandle;
 use super::super::value::IntKind;
+use super::builtins::{value_to_f64, value_to_i128};
 use super::*;
 
 impl Interpreter<'_> {
@@ -791,6 +793,198 @@ impl Interpreter<'_> {
                 }
                 _ => Err(no_method(method, "library", line)),
             },
+            Value::Buffer(buffer) => match method {
+                "size" | "len" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let size = buffer
+                        .borrow()
+                        .size()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Int(size as i64))
+                }
+                "ptr" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let pointer = buffer
+                        .borrow()
+                        .ptr()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Int(pointer as i64))
+                }
+                "free" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    buffer.borrow_mut().free();
+                    Ok(Value::Null)
+                }
+                "read_i8" | "read_i16" | "read_i32" | "read_i64" | "read_u8" | "read_u16"
+                | "read_u32" | "read_u64" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let kind = int_kind_by_suffix(&method[5..])
+                        .expect("read_* suffix is a typed integer name");
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let width = (kind.bits() / 8) as usize;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice(method, bytes, offset, width, line)?;
+                    let mut raw = 0u64;
+                    for (index, byte) in slice.iter().enumerate() {
+                        raw |= u64::from(*byte) << (8 * index);
+                    }
+                    Ok(Value::TypedInt(kind.wrap(i128::from(raw)), kind))
+                }
+                "read_f32" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice(method, bytes, offset, 4, line)?;
+                    let raw: [u8; 4] = slice.try_into().expect("slice has 4 bytes");
+                    Ok(Value::Float32(f32::from_le_bytes(raw)))
+                }
+                "read_f64" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice(method, bytes, offset, 8, line)?;
+                    let raw: [u8; 8] = slice.try_into().expect("slice has 8 bytes");
+                    Ok(Value::Float(f64::from_le_bytes(raw)))
+                }
+                "read_str" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    if offset > bytes.len() {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "read_str: offset {offset} is out of bounds for buffer of {} bytes",
+                                bytes.len()
+                            ),
+                        ));
+                    }
+                    let tail = &bytes[offset..];
+                    let end = tail.iter().position(|byte| *byte == 0).unwrap_or(tail.len());
+                    Ok(Value::Str(
+                        String::from_utf8_lossy(&tail[..end]).into_owned().into(),
+                    ))
+                }
+                "read_bytes" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let length = buffer_length(method, &args[1], line)?;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice(method, bytes, offset, length, line)?;
+                    let items: Vec<Value> = slice
+                        .iter()
+                        .map(|byte| Value::Int(i64::from(*byte)))
+                        .collect();
+                    Ok(Value::List(Rc::new(RefCell::new(items))))
+                }
+                "to_str" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    let borrowed = buffer.borrow();
+                    let bytes = borrowed
+                        .bytes()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Str(
+                        String::from_utf8_lossy(bytes).into_owned().into(),
+                    ))
+                }
+                "write_i8" | "write_i16" | "write_i32" | "write_i64" | "write_u8"
+                | "write_u16" | "write_u32" | "write_u64" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let kind = int_kind_by_suffix(&method[6..])
+                        .expect("write_* suffix is a typed integer name");
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let raw = value_to_i128(&args[1])
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let encoded = (kind.wrap(raw) as u64).to_le_bytes();
+                    let width = (kind.bits() / 8) as usize;
+                    let mut borrowed = buffer.borrow_mut();
+                    let bytes = borrowed
+                        .bytes_mut()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice_mut(method, bytes, offset, width, line)?;
+                    slice.copy_from_slice(&encoded[..width]);
+                    Ok(Value::Null)
+                }
+                "write_f32" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let value = value_to_f64(&args[1])
+                        .map_err(|message| RuntimeError::new(line, message))? as f32;
+                    let mut borrowed = buffer.borrow_mut();
+                    let bytes = borrowed
+                        .bytes_mut()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice_mut(method, bytes, offset, 4, line)?;
+                    slice.copy_from_slice(&value.to_le_bytes());
+                    Ok(Value::Null)
+                }
+                "write_f64" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let value = value_to_f64(&args[1])
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let mut borrowed = buffer.borrow_mut();
+                    let bytes = borrowed
+                        .bytes_mut()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice_mut(method, bytes, offset, 8, line)?;
+                    slice.copy_from_slice(&value.to_le_bytes());
+                    Ok(Value::Null)
+                }
+                "write_str" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let Value::Str(text) = &args[1] else {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "write_str expects a string, got {}",
+                                args[1].type_name()
+                            ),
+                        ));
+                    };
+                    let payload = text.as_bytes();
+                    let mut borrowed = buffer.borrow_mut();
+                    let bytes = borrowed
+                        .bytes_mut()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let size = bytes.len();
+                    let slice = buffer_slice_mut(method, bytes, offset, payload.len(), line)?;
+                    slice.copy_from_slice(payload);
+                    if offset + payload.len() < size {
+                        bytes[offset + payload.len()] = 0;
+                    }
+                    Ok(Value::Int(payload.len() as i64))
+                }
+                "write_bytes" => {
+                    check_arity(method, &args, 2, 2, line)?;
+                    let offset = buffer_offset(method, &args[0], line)?;
+                    let payload = bytes_payload(&args[1], line)?;
+                    let mut borrowed = buffer.borrow_mut();
+                    let bytes = borrowed
+                        .bytes_mut()
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let slice = buffer_slice_mut(method, bytes, offset, payload.len(), line)?;
+                    slice.copy_from_slice(&payload);
+                    Ok(Value::Int(payload.len() as i64))
+                }
+                _ => Err(no_method(method, "buffer", line)),
+            },
             Value::Process(child) => match method {
                 "wait" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -829,6 +1023,164 @@ impl Interpreter<'_> {
     }
 }
 
+impl Interpreter<'_> {
+    /// Static `Buffer.*` constructors, resolved before evaluating `Buffer` as a variable
+    pub(super) fn call_buffer_static(
+        &mut self,
+        line: usize,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        match method {
+            "alloc" => {
+                check_arity(method, &args, 1, 1, line)?;
+                let size = buffer_length(method, &args[0], line)?;
+                Ok(Value::Buffer(Rc::new(RefCell::new(BufferHandle::alloc(
+                    size,
+                )))))
+            }
+            "from" => {
+                check_arity(method, &args, 1, 1, line)?;
+                let bytes = match &args[0] {
+                    Value::Str(text) => text.as_bytes().to_vec(),
+                    Value::List(_) | Value::Array(_) => bytes_payload(&args[0], line)?,
+                    other => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "Buffer.from expects a string or vec of bytes, got {}",
+                                other.type_name()
+                            ),
+                        ));
+                    }
+                };
+                Ok(Value::Buffer(Rc::new(RefCell::new(BufferHandle::from_bytes(
+                    bytes,
+                )))))
+            }
+            _ => Err(RuntimeError::new(
+                line,
+                format!("unknown Buffer method `{method}` (expected alloc or from)"),
+            )),
+        }
+    }
+}
+
+fn int_kind_by_suffix(suffix: &str) -> Option<IntKind> {
+    Some(match suffix {
+        "i8" => IntKind::I8,
+        "i16" => IntKind::I16,
+        "i32" => IntKind::I32,
+        "i64" => IntKind::I64,
+        "u8" => IntKind::U8,
+        "u16" => IntKind::U16,
+        "u32" => IntKind::U32,
+        "u64" => IntKind::U64,
+        _ => return None,
+    })
+}
+
+fn buffer_offset(method: &str, value: &Value, line: usize) -> Result<usize, RuntimeError> {
+    let raw = value_to_i128(value).map_err(|message| RuntimeError::new(line, message))?;
+    if raw < 0 {
+        return Err(RuntimeError::new(
+            line,
+            format!("{method} offset must not be negative: {raw}"),
+        ));
+    }
+    usize::try_from(raw)
+        .map_err(|_| RuntimeError::new(line, format!("{method} offset is too large: {raw}")))
+}
+
+fn buffer_length(method: &str, value: &Value, line: usize) -> Result<usize, RuntimeError> {
+    let raw = value_to_i128(value).map_err(|message| RuntimeError::new(line, message))?;
+    if raw < 0 {
+        return Err(RuntimeError::new(
+            line,
+            format!("{method} length must not be negative: {raw}"),
+        ));
+    }
+    usize::try_from(raw)
+        .map_err(|_| RuntimeError::new(line, format!("{method} length is too large: {raw}")))
+}
+
+fn buffer_slice<'a>(
+    method: &str,
+    bytes: &'a [u8],
+    offset: usize,
+    length: usize,
+    line: usize,
+) -> Result<&'a [u8], RuntimeError> {
+    let end = offset.checked_add(length).ok_or_else(|| {
+        RuntimeError::new(
+            line,
+            format!("{method}: offset {offset} + length {length} overflows"),
+        )
+    })?;
+    if end > bytes.len() {
+        return Err(RuntimeError::new(
+            line,
+            format!(
+                "{method}: range {offset}..{end} is out of bounds for buffer of {} bytes",
+                bytes.len()
+            ),
+        ));
+    }
+    Ok(&bytes[offset..end])
+}
+
+fn buffer_slice_mut<'a>(
+    method: &str,
+    bytes: &'a mut [u8],
+    offset: usize,
+    length: usize,
+    line: usize,
+) -> Result<&'a mut [u8], RuntimeError> {
+    let end = offset.checked_add(length).ok_or_else(|| {
+        RuntimeError::new(
+            line,
+            format!("{method}: offset {offset} + length {length} overflows"),
+        )
+    })?;
+    if end > bytes.len() {
+        return Err(RuntimeError::new(
+            line,
+            format!(
+                "{method}: range {offset}..{end} is out of bounds for buffer of {} bytes",
+                bytes.len()
+            ),
+        ));
+    }
+    Ok(&mut bytes[offset..end])
+}
+
+fn bytes_payload(value: &Value, line: usize) -> Result<Vec<u8>, RuntimeError> {
+    match value {
+        Value::Str(text) => Ok(text.as_bytes().to_vec()),
+        Value::List(items) | Value::Array(items) => {
+            let mut out = Vec::new();
+            for item in items.borrow().iter() {
+                let raw = value_to_i128(item).map_err(|message| RuntimeError::new(line, message))?;
+                if !(0..=255).contains(&raw) {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("byte value {raw} is out of range 0..255"),
+                    ));
+                }
+                out.push(raw as u8);
+            }
+            Ok(out)
+        }
+        other => Err(RuntimeError::new(
+            line,
+            format!(
+                "expected a string or vec of bytes, got {}",
+                other.type_name()
+            ),
+        )),
+    }
+}
+
 fn ffi_symbol_name<'a>(
     method: &str,
     args: &'a [Value],
@@ -852,6 +1204,13 @@ fn ffi_int_args(method: &str, args: &[Value], line: usize) -> Result<Vec<i64>, R
         match arg {
             Value::Int(value) => out.push(*value),
             Value::TypedInt(value, _) => out.push(*value as i64),
+            Value::Buffer(buffer) => {
+                let pointer = buffer
+                    .borrow()
+                    .ptr()
+                    .map_err(|message| RuntimeError::new(line, message))?;
+                out.push(pointer as i64);
+            }
             other => {
                 return Err(RuntimeError::new(
                     line,

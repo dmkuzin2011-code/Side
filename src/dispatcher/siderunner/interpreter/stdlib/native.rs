@@ -1,9 +1,14 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use libloading::Library;
 
-use super::super::value::IntKind;
+use super::super::ast::ExternType;
+use super::super::value::{IntKind, Value};
 
 /// Handle to a dynamically loaded native library (`.dll`, `.so`, `.dylib`)
 #[derive(Debug)]
@@ -255,5 +260,513 @@ impl LibraryHandle {
 
     pub fn close(&mut self) {
         self.library = None;
+    }
+}
+
+/// A library opened by an `extern` block: loaded once, stays loaded for the run
+#[derive(Debug)]
+pub struct ExternLibrary {
+    library: Library,
+    /// Symbol addresses resolved on first use, so hot loops skip `dlsym`
+    symbols: RefCell<HashMap<String, usize>>,
+}
+
+impl ExternLibrary {
+    pub fn load(spec: &str) -> Result<Self, String> {
+        let candidates = library_candidates(spec);
+        let mut errors = Vec::new();
+        for candidate in &candidates {
+            match unsafe { Library::new(candidate) } {
+                Ok(library) => {
+                    return Ok(Self {
+                        library,
+                        symbols: RefCell::new(HashMap::new()),
+                    });
+                }
+                Err(error) => errors.push(format!("{candidate}: {error}")),
+            }
+        }
+        Err(format!(
+            "failed to load library `{spec}`: {}",
+            errors.join("; ")
+        ))
+    }
+
+    pub fn symbol(&self, name: &str) -> Result<usize, String> {
+        if let Some(address) = self.symbols.borrow().get(name) {
+            return Ok(*address);
+        }
+        let symbol_name = format!("{name}\0");
+        let address = unsafe {
+            let function: libloading::Symbol<unsafe extern "C" fn()> = self
+                .library
+                .get(symbol_name.as_bytes())
+                .map_err(|e| format!("symbol `{name}` not found: {e}"))?;
+            *function as usize
+        };
+        self.symbols.borrow_mut().insert(name.to_string(), address);
+        Ok(address)
+    }
+}
+
+fn library_extension() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    }
+}
+
+fn library_candidates(spec: &str) -> Vec<String> {
+    let has_extension = spec.ends_with(".dll") || spec.ends_with(".so") || spec.ends_with(".dylib");
+    let has_separator = spec.contains('/') || spec.contains('\\');
+    let mut candidates = Vec::new();
+    if has_separator || has_extension {
+        candidates.push(spec.to_string());
+        if !has_extension {
+            candidates.push(format!("{spec}.{}", library_extension()));
+        }
+        return candidates;
+    }
+
+    let mut file_names = vec![format!("{spec}.{}", library_extension())];
+    if cfg!(target_os = "linux") {
+        file_names.push(format!("lib{spec}.so"));
+    } else if cfg!(target_os = "macos") {
+        file_names.push(format!("lib{spec}.dylib"));
+    }
+    file_names.push(spec.to_string());
+
+    let mut dirs: Vec<PathBuf> = vec![PathBuf::from(".")];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.to_path_buf());
+        dirs.push(dir.join("bin"));
+        dirs.push(dir.join("lib"));
+    }
+    dirs.push(PathBuf::from(".venv"));
+    dirs.push(PathBuf::from(".venv").join("lib"));
+    if let Ok(entries) = std::fs::read_dir(".venv") {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        subdirs.sort();
+        for dir in subdirs {
+            dirs.push(dir.clone());
+            dirs.push(dir.join("lib"));
+        }
+    }
+    for dir in dirs {
+        for name in &file_names {
+            let candidate = dir.join(name).to_string_lossy().into_owned();
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Int(i64),
+    Float(f64),
+}
+
+/// Builds an `extern "C" fn(...)` pointer with the concrete Rust argument types
+/// and calls it. Integer, pointer and bool arguments share the `i64` slot; floats
+/// use the `f64` slot (an `f32` is passed as an `f64` whose low 32 bits hold its
+/// bit pattern, which is where the callee reads it).
+macro_rules! typed_call {
+    ($raw:expr, $slots:expr, [$($ty:ty),*], [$($arg:expr),*], $ret:ty, []) => {{
+        let function: unsafe extern "C" fn($($ty),*) -> $ret =
+            unsafe { std::mem::transmute::<usize, unsafe extern "C" fn($($ty),*) -> $ret>($raw) };
+        unsafe { function($($arg),*) }
+    }};
+    ($raw:expr, $slots:expr, [$($ty:ty),*], [$($arg:expr),*], $ret:ty, [$head:tt $($rest:tt)*]) => {{
+        let slots: &[Slot] = $slots;
+        match slots[0] {
+            Slot::Int(value) => typed_call!(
+                $raw,
+                &slots[1..],
+                [$($ty,)* i64],
+                [$($arg,)* value],
+                $ret,
+                [$($rest)*]
+            ),
+            Slot::Float(value) => typed_call!(
+                $raw,
+                &slots[1..],
+                [$($ty,)* f64],
+                [$($arg,)* value],
+                $ret,
+                [$($rest)*]
+            ),
+        }
+    }};
+}
+
+macro_rules! call_with_ret {
+    ($raw:expr, $slots:expr, $ret:ty) => {{
+        match $slots.len() {
+            0 => typed_call!($raw, $slots, [], [], $ret, []),
+            1 => typed_call!($raw, $slots, [], [], $ret, [x]),
+            2 => typed_call!($raw, $slots, [], [], $ret, [x x]),
+            3 => typed_call!($raw, $slots, [], [], $ret, [x x x]),
+            4 => typed_call!($raw, $slots, [], [], $ret, [x x x x]),
+            5 => typed_call!($raw, $slots, [], [], $ret, [x x x x x]),
+            6 => typed_call!($raw, $slots, [], [], $ret, [x x x x x x]),
+            7 => typed_call!($raw, $slots, [], [], $ret, [x x x x x x x]),
+            8 => typed_call!($raw, $slots, [], [], $ret, [x x x x x x x x]),
+            count => return Err(format!("at most 8 arguments are supported, got {count}")),
+        }
+    }};
+}
+
+macro_rules! int_call_n {
+    ($raw:expr, [$($ty:ty),*], [$($arg:expr),*], $ret:ty) => {{
+        let function: unsafe extern "C" fn($($ty),*) -> $ret =
+            unsafe { std::mem::transmute::<usize, unsafe extern "C" fn($($ty),*) -> $ret>($raw) };
+        unsafe { function($($arg),*) }
+    }};
+}
+
+/// All-integer calls skip the slot-type tree and support up to 16 arguments,
+/// which covers wide Win32 APIs such as `CreateWindowExA` and `StretchDIBits`
+macro_rules! all_int_call {
+    ($raw:expr, $ints:expr, $ret:ty) => {{
+        let ints: &[i64] = $ints;
+        match ints.len() {
+            0 => int_call_n!($raw, [], [], $ret),
+            1 => int_call_n!($raw, [i64], [ints[0]], $ret),
+            2 => int_call_n!($raw, [i64, i64], [ints[0], ints[1]], $ret),
+            3 => int_call_n!($raw, [i64, i64, i64], [ints[0], ints[1], ints[2]], $ret),
+            4 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64],
+                [ints[0], ints[1], ints[2], ints[3]],
+                $ret
+            ),
+            5 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64],
+                [ints[0], ints[1], ints[2], ints[3], ints[4]],
+                $ret
+            ),
+            6 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64],
+                [ints[0], ints[1], ints[2], ints[3], ints[4], ints[5]],
+                $ret
+            ),
+            7 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64],
+                [ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6]],
+                $ret
+            ),
+            8 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7]
+                ],
+                $ret
+            ),
+            9 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8]
+                ],
+                $ret
+            ),
+            10 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9]
+                ],
+                $ret
+            ),
+            11 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10]
+                ],
+                $ret
+            ),
+            12 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10], ints[11]
+                ],
+                $ret
+            ),
+            13 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10], ints[11], ints[12]
+                ],
+                $ret
+            ),
+            14 => int_call_n!(
+                $raw,
+                [i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10], ints[11], ints[12], ints[13]
+                ],
+                $ret
+            ),
+            15 => int_call_n!(
+                $raw,
+                [
+                    i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64
+                ],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10], ints[11], ints[12], ints[13], ints[14]
+                ],
+                $ret
+            ),
+            16 => int_call_n!(
+                $raw,
+                [
+                    i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64,
+                    i64
+                ],
+                [
+                    ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7],
+                    ints[8], ints[9], ints[10], ints[11], ints[12], ints[13], ints[14], ints[15]
+                ],
+                $ret
+            ),
+            count => return Err(format!("at most 16 arguments are supported, got {count}")),
+        }
+    }};
+}
+
+macro_rules! call_dispatch {
+    ($raw:expr, $slots:expr, $all_int:expr, $ret:ty) => {{
+        if $all_int {
+            let ints: Vec<i64> = $slots
+                .iter()
+                .map(|slot| match slot {
+                    Slot::Int(value) => *value,
+                    Slot::Float(_) => 0,
+                })
+                .collect();
+            all_int_call!($raw, ints.as_slice(), $ret)
+        } else {
+            call_with_ret!($raw, $slots.as_slice(), $ret)
+        }
+    }};
+}
+
+fn extern_int_kind(ty: ExternType) -> Option<IntKind> {
+    Some(match ty {
+        ExternType::I8 => IntKind::I8,
+        ExternType::I16 => IntKind::I16,
+        ExternType::I32 => IntKind::I32,
+        ExternType::I64 => IntKind::I64,
+        ExternType::U8 => IntKind::U8,
+        ExternType::U16 => IntKind::U16,
+        ExternType::U32 => IntKind::U32,
+        ExternType::U64 => IntKind::U64,
+        _ => return None,
+    })
+}
+
+fn arg_mismatch(
+    symbol: &str,
+    param_name: &str,
+    index: usize,
+    expected: &str,
+    value: &Value,
+) -> String {
+    format!(
+        "`{symbol}` argument {} (`{param_name}`) expects {expected}, got {}",
+        index + 1,
+        value.type_name()
+    )
+}
+
+fn convert_arg(
+    symbol: &str,
+    param_name: &str,
+    index: usize,
+    ty: ExternType,
+    value: &Value,
+    cstrings: &mut Vec<CString>,
+) -> Result<Slot, String> {
+    if let Some(kind) = extern_int_kind(ty) {
+        let raw = match value {
+            Value::Int(n) => i128::from(*n),
+            Value::TypedInt(n, _) => *n,
+            Value::Bool(flag) => i128::from(*flag),
+            other => {
+                return Err(arg_mismatch(symbol, param_name, index, ty.name(), other));
+            }
+        };
+        return Ok(Slot::Int(kind.wrap(raw) as i64));
+    }
+
+    match ty {
+        ExternType::F32 | ExternType::F64 => {
+            let number = match value {
+                Value::Float(number) => *number,
+                Value::Float32(number) => f64::from(*number),
+                Value::Int(number) => *number as f64,
+                Value::TypedInt(number, _) => *number as f64,
+                other => {
+                    return Err(arg_mismatch(symbol, param_name, index, ty.name(), other));
+                }
+            };
+            if ty == ExternType::F32 {
+                let narrow = number as f32;
+                return Ok(Slot::Float(f64::from_bits(u64::from(narrow.to_bits()))));
+            }
+            Ok(Slot::Float(number))
+        }
+        ExternType::Bool => {
+            let flag = match value {
+                Value::Bool(flag) => *flag,
+                Value::Int(number) => *number != 0,
+                Value::TypedInt(number, _) => *number != 0,
+                other => {
+                    return Err(arg_mismatch(symbol, param_name, index, "bool", other));
+                }
+            };
+            Ok(Slot::Int(i64::from(flag)))
+        }
+        ExternType::Str => {
+            let Value::Str(text) = value else {
+                return Err(arg_mismatch(symbol, param_name, index, "string", value));
+            };
+            let cstring = CString::new(&**text).map_err(|_| {
+                format!(
+                    "`{symbol}` argument {} (`{param_name}`) contains a NUL byte",
+                    index + 1
+                )
+            })?;
+            let pointer = cstring.as_ptr() as usize as i64;
+            cstrings.push(cstring);
+            Ok(Slot::Int(pointer))
+        }
+        ExternType::Ptr => {
+            let address = match value {
+                Value::Int(number) => *number,
+                Value::TypedInt(number, _) => *number as i64,
+                Value::Buffer(buffer) => buffer.borrow().ptr()? as i64,
+                Value::Null => 0,
+                other => {
+                    return Err(arg_mismatch(
+                        symbol,
+                        param_name,
+                        index,
+                        "ptr (int or Buffer)",
+                        other,
+                    ));
+                }
+            };
+            Ok(Slot::Int(address))
+        }
+        ExternType::Buffer => {
+            let address = match value {
+                Value::Buffer(buffer) => buffer.borrow().ptr()? as i64,
+                Value::Null => 0,
+                other => {
+                    return Err(arg_mismatch(
+                        symbol,
+                        param_name,
+                        index,
+                        "Buffer",
+                        other,
+                    ));
+                }
+            };
+            Ok(Slot::Int(address))
+        }
+        ExternType::Void => Err(format!(
+            "`{symbol}` parameter `{param_name}` cannot be void"
+        )),
+        _ => unreachable!("integer extern types are handled above"),
+    }
+}
+
+/// Calls a function declared in an `extern` block with typed argument conversion
+pub fn call_extern(
+    library: &ExternLibrary,
+    symbol: &str,
+    params: &[(&str, ExternType)],
+    ret: ExternType,
+    args: &[Value],
+) -> Result<Value, String> {
+    let mut cstrings: Vec<CString> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::with_capacity(args.len());
+    for (index, ((param_name, ty), value)) in params.iter().zip(args.iter()).enumerate() {
+        slots.push(convert_arg(
+            symbol,
+            param_name,
+            index,
+            *ty,
+            value,
+            &mut cstrings,
+        )?);
+    }
+
+    let raw = library.symbol(symbol)?;
+
+    let all_int = slots.iter().all(|slot| matches!(slot, Slot::Int(_)));
+    match ret {
+        ExternType::Void => {
+            call_dispatch!(raw, slots, all_int, ());
+            Ok(Value::Null)
+        }
+        ExternType::F32 => {
+            let value: f64 = call_dispatch!(raw, slots, all_int, f64);
+            Ok(Value::Float32(f32::from_bits(value.to_bits() as u32)))
+        }
+        ExternType::F64 => {
+            let value: f64 = call_dispatch!(raw, slots, all_int, f64);
+            Ok(Value::Float(value))
+        }
+        ExternType::Bool => {
+            let value: i64 = call_dispatch!(raw, slots, all_int, i64);
+            Ok(Value::Bool((value as u8) != 0))
+        }
+        ExternType::Str => {
+            let value: i64 = call_dispatch!(raw, slots, all_int, i64);
+            if value == 0 {
+                return Ok(Value::Str(Rc::from("")));
+            }
+            let text = unsafe { CStr::from_ptr(value as *const c_char) }
+                .to_string_lossy()
+                .into_owned();
+            Ok(Value::Str(Rc::from(text)))
+        }
+        ExternType::Ptr => {
+            let value: i64 = call_dispatch!(raw, slots, all_int, i64);
+            Ok(Value::Int(value))
+        }
+        other => {
+            let kind = extern_int_kind(other).expect("integer extern type");
+            let value: i64 = call_dispatch!(raw, slots, all_int, i64);
+            Ok(Value::TypedInt(kind.wrap(i128::from(value)), kind))
+        }
     }
 }

@@ -767,3 +767,20 @@ echo $item;
     .unwrap();
     assert_eq!(calls, vec!["echo boom", "echo HI", "echo B", "echo 20"]);
 }
+
+#[test]
+fn exists_checks_paths() {
+    let dir = std::env::temp_dir().join(format!("side-exists-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let present = dir.join("present.txt");
+    std::fs::write(&present, "x").unwrap();
+    let present = present.to_string_lossy().replace('\\', "/");
+    let missing = dir.join("missing.txt").to_string_lossy().replace('\\', "/");
+    let calls = run_program(&format!(
+        "if [ exists(\"{present}\") ] {{ echo yes; }}\nif [ exists(\"{missing}\") ] {{ echo bad; }}\n"
+    ))
+    .unwrap();
+    assert_eq!(calls, vec!["echo yes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

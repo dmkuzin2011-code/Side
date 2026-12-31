@@ -449,6 +449,8 @@ set g = File("file.txt", "r");
 set text = g.read();
 ```
 
+`exists(path)` returns `true` when a file or directory exists, so scripts can check before reading: `if [ exists("public/index.html") ] { … }`.
+
 ### Arguments, environment, processes
 
 - `$args` — the extra arguments passed after `--` (`side run script.side -- one two`).

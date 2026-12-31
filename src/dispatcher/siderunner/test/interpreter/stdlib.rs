@@ -787,12 +787,17 @@ echo $mixed;
 fn typed_extern_uses_file_stem_as_default_namespace() {
     let library_path = build_native_fixture("namespace");
     let path = library_path.to_string_lossy().replace('\\', "/");
+    let namespace = library_path
+        .file_stem()
+        .expect("fixture library has a file stem")
+        .to_string_lossy()
+        .to_string();
 
     let calls = run_program(&format!(
         "extern \"{path}\" {{
     fn add(a: int64, b: int64) -> int64;
 }}
-set sum = side_fixture::add(4, 5);
+set sum = {namespace}::add(4, 5);
 echo $sum;
 "
     ))

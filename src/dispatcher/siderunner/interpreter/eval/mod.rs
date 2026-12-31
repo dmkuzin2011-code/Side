@@ -76,8 +76,21 @@ impl RuntimeError {
 
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Line [{}]: {}", self.line, self.message)?;
+        match self
+            .trace
+            .first()
+            .and_then(|frame| frame.file.as_ref().map(|file| (file, frame.line)))
+        {
+            Some((file, line)) => write!(f, "{}:{}: {}", file, line, self.message)?,
+            None => write!(f, "Line [{}]: {}", self.line, self.message)?,
+        }
+        let mut previous: Option<(&str, usize, Option<&str>)> = None;
         for frame in &self.trace {
+            let key = (frame.function.as_str(), frame.line, frame.file.as_deref());
+            if previous == Some(key) {
+                continue;
+            }
+            previous = Some(key);
             match &frame.file {
                 Some(file) => write!(f, "\n  at {} ({}:{})", frame.function, file, frame.line)?,
                 None => write!(f, "\n  at {} (line {})", frame.function, frame.line)?,
@@ -936,7 +949,20 @@ impl Interpreter<'_> {
             return Ok(());
         }
         let line = function.line;
-        let value = self.call_function(line, main_sym, Vec::new())?;
+        let value = match self.call_function(line, main_sym, Vec::new()) {
+            Ok(value) => value,
+            Err(mut error) => {
+                let (file, resolved) = self.location_for_line(line);
+                if error.trace.len() > 1
+                    && error.trace.last().is_some_and(|frame| {
+                        frame.function == "main" && frame.line == resolved && frame.file == file
+                    })
+                {
+                    error.trace.pop();
+                }
+                return Err(error);
+            }
+        };
         if let Value::Result(result) = &value
             && let StdResult::Err(error) = &**result
         {

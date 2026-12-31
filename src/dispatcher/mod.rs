@@ -19,7 +19,10 @@ mod process_cmd;
 mod proxy_cmd;
 pub mod siderunner;
 
-pub(crate) static CONSOLE: LazyLock<Console> = LazyLock::new(Console::new);
+/// The repr highlighter is disabled: it recolors numbers, paths and URLs inside
+/// plain text, so only the styles we pass in markup show up.
+pub(crate) static CONSOLE: LazyLock<Console> =
+    LazyLock::new(|| Console::builder().highlight(false).build());
 
 pub fn dispatcher() -> ExitCode {
     if ARGS.version {

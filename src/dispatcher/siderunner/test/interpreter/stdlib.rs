@@ -13,6 +13,14 @@ fn std_includes_are_validated() {
 }
 
 #[test]
+fn comment_starting_with_include_word_is_kept() {
+    let expanded = expand_includes("#includes are comments\n#included too\nset x = 1;\n", None).unwrap();
+    assert!(expanded.source.contains("#includes are comments"));
+    assert!(expanded.source.contains("#included too"));
+    assert!(expanded.source.contains("set x = 1;"));
+}
+
+#[test]
 fn user_module_is_loaded_from_venv_folder() {
     let dir = std::env::temp_dir().join(format!("side-module-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

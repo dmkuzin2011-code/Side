@@ -154,7 +154,10 @@ fn expand_source(
     for (idx, line) in source.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("#include") else {
+        let Some(rest) = trimmed
+            .strip_prefix("#include")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        else {
             own.push_line(file, line_no, line);
             continue;
         };

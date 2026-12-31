@@ -38,6 +38,7 @@ enum Line {
     Blank,
     Directive(String),
     Tokens(Vec<Tok>),
+    Raw(String),
 }
 
 fn is_ident(text: &str) -> bool {
@@ -137,7 +138,7 @@ fn is_include_line(trimmed: &str) -> bool {
     }
 }
 
-fn tokenize_line(line: &str) -> Vec<Tok> {
+fn tokenize_line(line: &str) -> (Vec<Tok>, bool) {
     let chars: Vec<char> = line.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -150,6 +151,24 @@ fn tokenize_line(line: &str) -> Vec<Tok> {
         if c == '#' {
             toks.push(Tok::Comment(chars[i..].iter().collect()));
             break;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            toks.push(Tok::Comment(chars[i..].iter().collect()));
+            break;
+        }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            let close = (i + 2..chars.len()).find(|&p| chars[p] == '*' && chars.get(p + 1) == Some(&'/'));
+            match close {
+                Some(close) => {
+                    toks.push(Tok::Comment(chars[i..close + 2].iter().collect()));
+                    i = close + 2;
+                    continue;
+                }
+                None => {
+                    toks.push(Tok::Comment(chars[i..].iter().collect()));
+                    return (toks, true);
+                }
+            }
         }
         if matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';') {
             toks.push(Tok::Punct(c));
@@ -189,7 +208,7 @@ fn tokenize_line(line: &str) -> Vec<Tok> {
         }
         toks.push(Tok::Word(chars[start..i].iter().collect()));
     }
-    toks
+    (toks, false)
 }
 
 fn skip_quoted(chars: &[char], start: usize) -> usize {
@@ -341,10 +360,17 @@ fn collect_known(lines: &[Line]) -> HashSet<String> {
 }
 
 fn parse_lines(source: &str) -> Vec<Line> {
+    let mut in_block_comment = false;
     source
         .split('\n')
         .map(|raw| {
             let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if in_block_comment {
+                if line.contains("*/") {
+                    in_block_comment = false;
+                }
+                return Line::Raw(line.trim_end().to_string());
+            }
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 return Line::Blank;
@@ -352,7 +378,12 @@ fn parse_lines(source: &str) -> Vec<Line> {
             if is_include_line(trimmed) {
                 return Line::Directive(trimmed.to_string());
             }
-            Line::Tokens(tokenize_line(line))
+            let (toks, open) = tokenize_line(line);
+            if open {
+                in_block_comment = true;
+                return Line::Raw(line.trim_end().to_string());
+            }
+            Line::Tokens(toks)
         })
         .collect()
 }
@@ -787,6 +818,10 @@ pub fn format_source(source: &str, options: &FormatOptions) -> String {
                 let prefix = " ".repeat(depth * indent_width);
                 let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 out.push(format!("{prefix}{normalized}"));
+                last_blank = false;
+            }
+            Line::Raw(text) => {
+                out.push(text.clone());
                 last_blank = false;
             }
             Line::Tokens(tokens) => {

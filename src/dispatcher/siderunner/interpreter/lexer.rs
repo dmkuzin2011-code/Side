@@ -98,6 +98,37 @@ pub fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
                 }
                 continue;
             }
+            '/' if chars.clone().nth(1) == Some('/') => {
+                while let Some(&ch) = chars.peek() {
+                    if ch == '\n' {
+                        break;
+                    }
+                    chars.next();
+                }
+                continue;
+            }
+            '/' if chars.clone().nth(1) == Some('*') => {
+                let start_line = line;
+                chars.next();
+                chars.next();
+                let mut closed = false;
+                while let Some(ch) = chars.next() {
+                    if ch == '\n' {
+                        line += 1;
+                    } else if ch == '*' && chars.peek() == Some(&'/') {
+                        chars.next();
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return Err(ParseError {
+                        line: start_line,
+                        message: "unclosed block comment".into(),
+                    });
+                }
+                continue;
+            }
             '(' => {
                 chars.next();
                 TokenKind::LParen

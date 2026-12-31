@@ -251,6 +251,7 @@ if [ tasks.contains("build") ] {
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
 - Fixed-width types (explicit, used at FFI boundaries): `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`.
+- Comments: `# ...` and `// ...` run to the end of the line, `/* ... */` is a block comment. A line that starts with `#include` (followed by a space) is a module import, not a comment.
 
 ### Fixed-width numbers
 

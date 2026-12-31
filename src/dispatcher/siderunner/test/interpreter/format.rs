@@ -129,3 +129,10 @@ fn formatter_keeps_script_executable() {
         assert_eq!(runner.calls, vec!["echo ok"]);
     }
 }
+
+#[test]
+fn formatter_keeps_slash_comments() {
+    let source = "// top comment\nset  x = 1 ; // trailing\n/* block\n   comment */\nset y = 2;\n";
+    let expected = "// top comment\nset x = 1; // trailing\n/* block\n   comment */\nset y = 2;\n";
+    assert_eq!(format(source), expected);
+}

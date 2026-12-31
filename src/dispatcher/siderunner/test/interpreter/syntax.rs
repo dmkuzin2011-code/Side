@@ -246,3 +246,36 @@ fn double_quotes_support_common_escapes() {
     let tokens = words("echo \"a\nb\t\\\"c\\\"\"");
     assert_eq!(tokens[1].parts, vec![Part::Text("a\nb\t\"c\"".to_string())]);
 }
+
+#[test]
+fn lex_accepts_slash_comments() {
+    let tokens = words("echo hi // trailing\n/* block\ncomment */ echo bye");
+    let plain: Vec<_> = tokens.iter().filter_map(|w| w.plain()).collect();
+    assert_eq!(plain, vec!["echo", "hi", "echo", "bye"]);
+}
+
+#[test]
+fn lex_reports_unclosed_block_comment() {
+    let err = lex("set x = 1;\n/* never closed\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(err.message.contains("unclosed block comment"), "{err}");
+}
+
+#[test]
+fn lex_keeps_line_numbers_after_block_comment() {
+    let tokens = lex("/* one\ntwo\nthree */\nset x = 1;\n").unwrap();
+    let set = tokens
+        .iter()
+        .find(|t| matches!(&t.kind, TokenKind::Word(w) if w.plain() == Some("set")))
+        .unwrap();
+    assert_eq!(set.line, 4);
+}
+
+#[test]
+fn slash_comments_run_like_hash_comments() {
+    let calls = run_program(
+        "// line comment\nset x = 1; // trailing\n/* block\n   comment */\nset y = 2;\necho $x $y\n",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo 1 2"]);
+}

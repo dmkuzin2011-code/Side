@@ -127,6 +127,16 @@ impl Interpreter<'_> {
                 check_arity(name, &args, 1, 1, line)?;
                 Ok(Value::Option(Rc::new(Some(args[0].clone()))))
             }
+            "exists" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let Value::Str(path) = &args[0] else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("exists expects a path string, got {}", args[0].type_name()),
+                    ));
+                };
+                Ok(Value::Bool(std::path::Path::new(&**path).exists()))
+            }
             "File" => {
                 check_arity(name, &args, 1, 2, line)?;
                 let Value::Str(path) = &args[0] else {

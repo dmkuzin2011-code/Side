@@ -114,6 +114,7 @@ fn is_reserved_name(word: &str) -> bool {
                 | "typeof"
                 | "File"
                 | "Buffer"
+                | "exists"
                 | "env"
                 | "env_or"
                 | "spawn"

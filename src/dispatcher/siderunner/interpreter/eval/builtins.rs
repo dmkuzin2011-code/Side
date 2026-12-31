@@ -194,7 +194,7 @@ impl Interpreter<'_> {
                         format!("spawn expects a command name, got {}", args[0].type_name()),
                     ));
                 };
-                let mut command = Command::new(&**program);
+                let mut command = Command::new(super::super::stdlib::resolve_program(program));
                 match args.get(1) {
                     None => {}
                     Some(Value::List(items)) | Some(Value::Array(items)) => {

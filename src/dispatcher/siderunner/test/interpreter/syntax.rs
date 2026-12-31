@@ -279,3 +279,12 @@ fn slash_comments_run_like_hash_comments() {
     .unwrap();
     assert_eq!(calls, vec!["echo 1 2"]);
 }
+
+#[test]
+fn side_program_resolves_to_current_executable() {
+    let exe = std::env::current_exe().unwrap().into_os_string();
+    assert_eq!(resolve_program("side"), exe);
+    assert_eq!(resolve_program("side.exe"), exe);
+    assert_eq!(resolve_program("side.exe").to_string_lossy().to_lowercase(), resolve_program("side").to_string_lossy().to_lowercase());
+    assert_eq!(resolve_program("echo"), std::ffi::OsString::from("echo"));
+}

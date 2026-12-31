@@ -97,7 +97,7 @@ fn run_binary_cmd(
     if write_on {
         CONSOLE.print(&format!("[green]$ [/]{}", escape(&cmdline)));
     }
-    let status = Command::new(bin).args(args).status()?;
+    let status = Command::new(crate::dispatcher::siderunner::interpreter::resolve_program(bin)).args(args).status()?;
     if !status.success() {
         return Err(format!("Command `{cmdline}` exited with code {:?}", status.code()).into());
     }
@@ -154,7 +154,7 @@ pub fn run_named_task(name: &str, extra_args: &[String]) -> Result<i32, String> 
     args.extend(extra_args.iter().cloned());
     match (&entry.bin, &entry.file) {
         (Some(bin), _) => {
-            let status = Command::new(bin)
+            let status = Command::new(crate::dispatcher::siderunner::interpreter::resolve_program(bin))
                 .args(&args)
                 .status()
                 .map_err(|e| format!("failed to start `{bin}`: {e}"))?;

@@ -53,7 +53,7 @@ impl CommandRunner for ProcessRunner<'_> {
 
         self.trace(line, "$ ", &cmdline);
 
-        let status = Command::new(name)
+        let status = Command::new(super::stdlib::resolve_program(name))
             .args(&args)
             .status()
             .map_err(|e| format!("failed to start `{name}`: {e}"))?;
@@ -79,7 +79,7 @@ impl CommandRunner for ProcessRunner<'_> {
 
         self.trace(line, "$(", &format!("{cmdline})"));
 
-        let output = Command::new(name)
+        let output = Command::new(super::stdlib::resolve_program(name))
             .args(&args)
             .output()
             .map_err(|e| format!("failed to start `{name}`: {e}"))?;

@@ -321,7 +321,7 @@ pub fn tail_log(state: &Path, name: &str, lines: usize) -> Result<String, String
 
 fn spawn_process(spec: &ProcessSpec) -> Result<Child, String> {
     let mut command = if let Some(bin) = &spec.bin {
-        let mut command = Command::new(bin);
+        let mut command = Command::new(crate::dispatcher::siderunner::interpreter::resolve_program(bin));
         command.args(&spec.args);
         command
     } else if let Some(file) = &spec.file {

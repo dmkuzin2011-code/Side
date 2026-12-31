@@ -24,5 +24,6 @@ pub use modules::{PluginSource, SourceLocation, SourceMap, expand_includes, expa
 #[allow(unused_imports)]
 pub use parser::{ParseError, parse};
 pub use runner::run_script;
+pub use stdlib::resolve_program;
 #[allow(unused_imports)]
 pub use value::{FileMode, StdResult, Value};

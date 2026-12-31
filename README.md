@@ -454,6 +454,7 @@ set text = g.read();
 ### Arguments, environment, processes
 
 - `$args` — the extra arguments passed after `--` (`side run script.side -- one two`).
+- `input([prompt])` reads one line from stdin (the optional prompt is printed without a newline), strips the trailing newline and returns the text; `""` at EOF. `set name = input("Your name: ");`.
 - `env(name)` returns an `Option` (`Some(value)` or `None`); `env_or(name, default)` returns the value or the default.
 - `spawn(command, vec_of_args)` starts a process without a shell and returns a `process` handle with `wait()`, `try_wait()` (`Option` with the exit code), `kill()` and `pid()`.
 

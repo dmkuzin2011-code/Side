@@ -104,6 +104,7 @@ fn is_reserved_name(word: &str) -> bool {
         || matches!(
             word,
             "print"
+                | "input"
                 | "len"
                 | "str"
                 | "chr"

@@ -17,6 +17,21 @@ impl Interpreter<'_> {
                 println!("{}", parts.join(" "));
                 Ok(Value::Null)
             }
+            "input" => {
+                check_arity(name, &args, 0, 1, line)?;
+                if let Some(prompt) = args.first() {
+                    print!("{}", prompt.to_text());
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+                let mut buffer = String::new();
+                std::io::stdin()
+                    .read_line(&mut buffer)
+                    .map_err(|e| RuntimeError::new(line, format!("input failed: {e}")))?;
+                while buffer.ends_with('\n') || buffer.ends_with('\r') {
+                    buffer.pop();
+                }
+                Ok(Value::Str(buffer.into()))
+            }
             "len" => {
                 check_arity(name, &args, 1, 1, line)?;
                 match &args[0] {

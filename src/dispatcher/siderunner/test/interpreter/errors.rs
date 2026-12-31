@@ -122,3 +122,30 @@ server.close();
 
     handle.join().unwrap().unwrap();
 }
+
+#[test]
+fn auto_called_main_error_reports_file_and_single_main_frame() {
+    let source = "fn main [] {\n    set x = 1;\n    return $x / 0;\n}\n";
+    let mut expanded = expand_includes(source, None).unwrap();
+    expanded.map.main_file = Some("main.side".to_string());
+    let program = parse(&expanded.source).unwrap();
+    let mut runner = MockRunner::default();
+    let err = execute_with_source(&program, &mut runner, &[], &expanded.map).unwrap_err();
+    let text = err.to_string();
+    assert_eq!(err.trace.len(), 1, "{text}");
+    assert_eq!(err.trace[0].function, "main");
+    assert!(text.starts_with("main.side:3: "), "{text}");
+    assert_eq!(text.matches("at main").count(), 1, "{text}");
+}
+
+#[test]
+fn file_write_rejects_non_string_second_argument_with_hint() {
+    let err = run_program(
+        "set f = File(\"never-created.txt\", \"w\");\nset b = Buffer.alloc(4);\nf.write(\"time\", $b);\n",
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("encoding string (UTF-8)") && err.contains("str(x)"),
+        "{err}"
+    );
+}

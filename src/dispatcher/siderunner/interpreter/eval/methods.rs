@@ -356,7 +356,13 @@ impl Interpreter<'_> {
                     };
                     if let Some(encoding) = args.get(1) {
                         let Value::Str(encoding) = encoding else {
-                            return Err(RuntimeError::new(line, "encoding must be a string"));
+                            return Err(RuntimeError::new(
+                                line,
+                                format!(
+                                    "write expects the text as its first argument and an optional encoding string (UTF-8) as its second, got {} — convert values with str(x) and pass the result as the first argument",
+                                    encoding.type_name()
+                                ),
+                            ));
                         };
                         if !is_utf8_name(encoding) {
                             return Err(RuntimeError::new(

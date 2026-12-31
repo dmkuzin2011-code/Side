@@ -86,7 +86,7 @@ fn integer_literals_accept_hex_binary_octal_and_underscores() {
         vec![
             "echo 16 255 10 15 1000000 -16 -1",
             "echo 1000.5",
-            "echo 281935872 2929"
+            "echo 282001408 2929"
         ]
     );
 

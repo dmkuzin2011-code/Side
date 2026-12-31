@@ -76,6 +76,12 @@ fn formatter_keeps_extern_blocks() {
 }
 
 #[test]
+fn formatter_keeps_hex_and_binary_literals() {
+    let source = "set mask = 0x10CF0000;\nset flags = 0b1010;\nset big = 1_000_000;\nset f = 0x5f3759df;\n";
+    assert_eq!(format(source), source);
+}
+
+#[test]
 fn formatter_keeps_comments_includes_and_blank_lines() {
     let source = "#include   std::io\n\n\n# top comment\nset x = 1; # trailing\n\n\nset y = 2;\n# end\n\n";
     let expected = "#include std::io\n\n# top comment\nset x = 1; # trailing\n\nset y = 2;\n# end\n";

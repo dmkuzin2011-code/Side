@@ -74,6 +74,41 @@ fn is_namespaced(text: &str) -> bool {
     text.contains("::") && text.split("::").all(is_ident)
 }
 
+fn has_radix_prefix(text: &str) -> bool {
+    text.starts_with("0x")
+        || text.starts_with("0X")
+        || text.starts_with("0b")
+        || text.starts_with("0B")
+        || text.starts_with("0o")
+        || text.starts_with("0O")
+}
+
+/// Integer literal: decimal, `0x` hex, `0b` binary or `0o` octal, with optional
+/// `_` separators. Prefixed literals wrap to 64-bit two's complement so that
+/// `0xFFFFFFFFFFFFFFFF` is `-1`, matching C `uint64_t` constants.
+fn parse_int_literal(text: &str) -> Option<i64> {
+    let (radix, digits) = if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        (16, rest)
+    } else if let Some(rest) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        (2, rest)
+    } else if let Some(rest) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+        (8, rest)
+    } else {
+        (10, text)
+    };
+    if digits.is_empty() || digits.starts_with('_') {
+        return None;
+    }
+    let cleaned: String = digits.chars().filter(|c| *c != '_').collect();
+    if radix == 10 {
+        cleaned.parse::<i64>().ok()
+    } else {
+        u64::from_str_radix(&cleaned, radix)
+            .ok()
+            .map(|value| value as i64)
+    }
+}
+
 fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::Binary {
         op,
@@ -211,13 +246,20 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
         if text == "false" {
             return Ok(Expr::Bool(false));
         }
-        if let Ok(number) = text.parse::<i64>() {
+        if let Some(number) = parse_int_literal(text) {
             return Ok(Expr::Int(number));
         }
-        if text.contains('.')
-            && let Ok(number) = text.parse::<f64>()
-        {
-            return Ok(Expr::Float(number));
+        if has_radix_prefix(text) {
+            return Err(ParseError {
+                line: word.line,
+                message: format!("invalid integer literal `{text}`"),
+            });
+        }
+        if text.contains('.') {
+            let cleaned = text.replace('_', "");
+            if let Ok(number) = cleaned.parse::<f64>() {
+                return Ok(Expr::Float(number));
+            }
         }
         if is_ident(text) {
             return Ok(Expr::Var(self.interner.intern(text)));

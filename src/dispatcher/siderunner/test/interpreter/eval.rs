@@ -64,6 +64,40 @@ fn unary_minus_without_space_negates_values_and_calls() {
 }
 
 #[test]
+fn integer_literals_accept_hex_binary_octal_and_underscores() {
+    let calls = run_program(
+        "set a = 0x10\n\
+         set b = 0xFF\n\
+         set c = 0b1010\n\
+         set d = 0o17\n\
+         set e = 1_000_000\n\
+         set f = -0x10\n\
+         set g = 0xFFFFFFFFFFFFFFFF\n\
+         echo $a $b $c $d $e $f $g\n\
+         set h = 1_000.5\n\
+         echo $h\n\
+         set mask = 0x10CF0000\n\
+         set depth = 0x0B71\n\
+         echo $mask $depth\n",
+    )
+    .unwrap();
+    assert_eq!(
+        calls,
+        vec![
+            "echo 16 255 10 15 1000000 -16 -1",
+            "echo 1000.5",
+            "echo 281935872 2929"
+        ]
+    );
+
+    let err = parse("set x = 0xZZ;\n").unwrap_err();
+    assert!(
+        err.to_string().contains("invalid integer literal `0xZZ`"),
+        "{err}"
+    );
+}
+
+#[test]
 fn float_and_int_compare_numerically() {
     let calls = run_program(
         "set price = 2.5\n\

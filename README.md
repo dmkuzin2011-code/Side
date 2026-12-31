@@ -245,7 +245,8 @@ if [ tasks.contains("build") ] {
 
 ### Types and operators
 
-- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`.
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`, `buffer`.
+- Integer literals: decimal (`42`), hex (`0x5f3759df`), binary (`0b1010`), octal (`0o17`), with `_` separators (`1_000_000`, `1_000.5`). Prefixed literals wrap to 64-bit two's complement, so `0xFFFFFFFFFFFFFFFF` is `-1` — handy for C flags and masks.
 - Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. In expressions a variable may be written with or without `$` (`$name` or `name`); the command form (`print $name;`) still requires `$`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.

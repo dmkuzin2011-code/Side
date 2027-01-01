@@ -1,11 +1,11 @@
-# json.side — JSON parser and serializer written in Side.
-#
-#   #include super::json
-#   set value = json_parse("{\"a\": 1}");   # Result: Ok(dict) / Err(message)
-#   set text = json_stringify($value);      # string
-#
-# JSON values map to Side values: object -> dict, array -> vec, string -> string,
-# number -> int or float, true/false -> bool, null -> None.
+// json.side — JSON parser and serializer written in Side.
+//
+//   #include super::json
+//   set value = json_parse("{\"a\": 1}");   // Result: Ok(dict) / Err(message)
+//   set text = json_stringify($value);      // string
+//
+// JSON values map to Side values: object -> dict, array -> vec, string -> string,
+// number -> int or float, true/false -> bool, null -> None.
 
 fn json_skip_ws [state] {
     set text = $state["text"];
@@ -317,7 +317,7 @@ fn json_stringify_value [value] {
     return str($value);
 }
 
-# json_parse(text) -> Result: Ok(value) or Err(message)
+// json_parse(text) -> Result: Ok(value) or Err(message)
 fn json_parse [text] {
     set state = ("text": $text, "pos": 0);
     set value = json_parse_value($state);
@@ -331,7 +331,7 @@ fn json_parse [text] {
     return $value;
 }
 
-# json_stringify(value) -> string
+// json_stringify(value) -> string
 fn json_stringify [value] {
     return json_stringify_value($value);
 }

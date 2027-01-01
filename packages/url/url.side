@@ -1,10 +1,10 @@
-# url.side — URL parsing and percent-encoding written in Side.
-#
-#   #include super::url
-#   set parts = url_parse("https://example.com:8080/a?x=1#top");   # Result: Ok(dict) / Err(message)
-#   set encoded = url_encode("a b&c");                            # "a%20b%26c"
-#   set decoded = url_decode("a%20b");                            # Result: Ok("a b")
-#   set query = url_parse_query("x=1&y=hello+world");             # Result: Ok(dict)
+// url.side — URL parsing and percent-encoding written in Side.
+//
+//   #include super::url
+//   set parts = url_parse("https://example.com:8080/a?x=1#top");   // Result: Ok(dict) / Err(message)
+//   set encoded = url_encode("a b&c");                            // "a%20b%26c"
+//   set decoded = url_decode("a%20b");                            // Result: Ok("a b")
+//   set query = url_parse_query("x=1&y=hello+world");             // Result: Ok(dict)
 
 fn url_slice [text; start; end] {
     set out = "";
@@ -44,7 +44,7 @@ fn url_is_unreserved [ch] {
     return false;
 }
 
-# url_encode(text) -> string: percent-encodes everything except unreserved characters
+// url_encode(text) -> string: percent-encodes everything except unreserved characters
 fn url_encode [text] {
     set out = "";
     for [ set ch in $text ] {
@@ -151,7 +151,7 @@ fn url_bytes_to_string [bytes] {
     return Ok($out);
 }
 
-# url_decode(text) -> Result: Ok(decoded string) or Err(message)
+// url_decode(text) -> Result: Ok(decoded string) or Err(message)
 fn url_decode [text] {
     set bytes = url_decode_bytes($text);
     if [ bytes.is_err() ] {
@@ -164,7 +164,7 @@ fn url_decode_plus [text] {
     return url_decode($text.replace("+", " "));
 }
 
-# url_parse_query(query) -> Result: Ok(dict) or Err(message)
+// url_parse_query(query) -> Result: Ok(dict) or Err(message)
 fn url_parse_query [text] {
     set result = ();
     if [ len($text) == 0 ] {
@@ -206,7 +206,7 @@ fn url_is_digits [text] {
     return true;
 }
 
-# url_parse(text) -> Result: Ok(dict with scheme, userinfo, host, port, path, query, fragment)
+// url_parse(text) -> Result: Ok(dict with scheme, userinfo, host, port, path, query, fragment)
 fn url_parse [text] {
     set rest = $text;
     set scheme = "";

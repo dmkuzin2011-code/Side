@@ -57,7 +57,7 @@ file = "hello.side"
 
     let hello_side = scripts_dir.join("hello.side");
     if !hello_side.exists() {
-        let hello_example = r#"# Task defined in scripts/main.toml: `side run hello -- <name>`
+        let hello_example = r#"// Task defined in scripts/main.toml: `side run hello -- <name>`
 set name = "world";
 if [ len($args) > 0 ] {
     set name = $args[0];

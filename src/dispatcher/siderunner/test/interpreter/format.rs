@@ -83,8 +83,8 @@ fn formatter_keeps_hex_and_binary_literals() {
 
 #[test]
 fn formatter_keeps_comments_includes_and_blank_lines() {
-    let source = "#include   std::io\n\n\n# top comment\nset x = 1; # trailing\n\n\nset y = 2;\n# end\n\n";
-    let expected = "#include std::io\n\n# top comment\nset x = 1; # trailing\n\nset y = 2;\n# end\n";
+    let source = "#include   std::io\n\n\n// top comment\nset x = 1; // trailing\n\n\nset y = 2;\n// end\n\n";
+    let expected = "#include std::io\n\n// top comment\nset x = 1; // trailing\n\nset y = 2;\n// end\n";
     assert_eq!(format(source), expected);
 }
 

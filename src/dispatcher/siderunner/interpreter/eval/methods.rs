@@ -112,7 +112,7 @@ impl Interpreter<'_> {
                 }
                 "copy" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::List(Rc::new(RefCell::new(items.borrow().clone()))))
+                    Ok(Value::List(Shared::new(items.borrow().clone())))
                 }
                 "repeat" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -130,18 +130,18 @@ impl Interpreter<'_> {
                     for _ in 0..count {
                         out.extend(base.iter().cloned());
                     }
-                    Ok(Value::List(Rc::new(RefCell::new(out))))
+                    Ok(Value::List(Shared::new(out)))
                 }
                 _ => Err(no_method(method, "vec", line)),
             },
             Value::Array(items) => match method {
                 "copy" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Array(Rc::new(RefCell::new(items.borrow().clone()))))
+                    Ok(Value::Array(Shared::new(items.borrow().clone())))
                 }
                 "to_list" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::List(Rc::new(RefCell::new(items.borrow().clone()))))
+                    Ok(Value::List(Shared::new(items.borrow().clone())))
                 }
                 "reverse" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -154,12 +154,12 @@ impl Interpreter<'_> {
                 "keys" => {
                     check_arity(method, &args, 0, 0, line)?;
                     let keys = map.borrow().keys().map(|key| Value::Str(key.clone().into())).collect();
-                    Ok(Value::List(Rc::new(RefCell::new(keys))))
+                    Ok(Value::List(Shared::new(keys)))
                 }
                 "values" => {
                     check_arity(method, &args, 0, 0, line)?;
                     let values = map.borrow().values().cloned().collect();
-                    Ok(Value::List(Rc::new(RefCell::new(values))))
+                    Ok(Value::List(Shared::new(values)))
                 }
                 "get" => {
                     check_arity(method, &args, 1, 2, line)?;
@@ -238,7 +238,7 @@ impl Interpreter<'_> {
                             ));
                         }
                     };
-                    Ok(Value::List(Rc::new(RefCell::new(parts))))
+                    Ok(Value::List(Shared::new(parts)))
                 }
                 "replace" => {
                     check_arity(method, &args, 2, 2, line)?;
@@ -314,14 +314,14 @@ impl Interpreter<'_> {
                 }
                 "ok" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Option(Rc::new(match &*result {
+                    Ok(Value::Option(Arc::new(match &*result {
                         StdResult::Ok(value) => Some(value.clone()),
                         StdResult::Err(_) => None,
                     })))
                 }
                 "err" => {
                     check_arity(method, &args, 0, 0, line)?;
-                    Ok(Value::Option(Rc::new(match &*result {
+                    Ok(Value::Option(Arc::new(match &*result {
                         StdResult::Err(error) => Some(error.clone()),
                         StdResult::Ok(_) => None,
                     })))
@@ -437,7 +437,7 @@ impl Interpreter<'_> {
                         .borrow()
                         .accept()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Connection(Rc::new(RefCell::new(connection))))
+                    Ok(Value::Connection(Shared::new(connection)))
                 }
                 "accept_timeout" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -460,8 +460,8 @@ impl Interpreter<'_> {
                         .borrow()
                         .accept_timeout(timeout_ms as u64)
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(connection.map(|connection| {
-                        Value::Connection(Rc::new(RefCell::new(connection)))
+                    Ok(Value::Option(Arc::new(connection.map(|connection| {
+                        Value::Connection(Shared::new(connection))
                     }))))
                 }
                 "local_addr" => {
@@ -510,7 +510,7 @@ impl Interpreter<'_> {
                                 .accept()
                                 .map_err(|message| RuntimeError::new(line, message))?
                         };
-                        let value = Value::Connection(Rc::new(RefCell::new(connection)));
+                        let value = Value::Connection(Shared::new(connection));
                         if let Err(error) =
                             self.call_function(line, handler_symbol, vec![value.clone()])
                         {
@@ -552,7 +552,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_until(marker)
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
+                    Ok(Value::Option(Arc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "read_line" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -560,7 +560,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .read_line()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
+                    Ok(Value::Option(Arc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "read_to_end" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -599,7 +599,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .try_read()
                         .map_err(|message| RuntimeError::new(line, message))?;
-                    Ok(Value::Option(Rc::new(text.map(|value| Value::Str(value.into())))))
+                    Ok(Value::Option(Arc::new(text.map(|value| Value::Str(value.into())))))
                 }
                 "write" => {
                     check_arity(method, &args, 1, 1, line)?;
@@ -901,7 +901,7 @@ impl Interpreter<'_> {
                         .iter()
                         .map(|byte| Value::Int(i64::from(*byte)))
                         .collect();
-                    Ok(Value::List(Rc::new(RefCell::new(items))))
+                    Ok(Value::List(Shared::new(items)))
                 }
                 "to_str" => {
                     check_arity(method, &args, 0, 0, line)?;
@@ -1011,7 +1011,7 @@ impl Interpreter<'_> {
                         .borrow_mut()
                         .try_wait()
                         .map_err(|e| RuntimeError::new(line, format!("try_wait failed: {e}")))?;
-                    Ok(Value::Option(Rc::new(status.map(|status| {
+                    Ok(Value::Option(Arc::new(status.map(|status| {
                         Value::Int(status.code().unwrap_or(-1) as i64)
                     }))))
                 }
@@ -1035,42 +1035,32 @@ impl Interpreter<'_> {
             Value::Channel(channel) => match method {
                 "send" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let item = TransferValue::from_value(&args[0])
-                        .map_err(|message| RuntimeError::new(line, message))?;
                     channel
                         .shared
-                        .send(item)
+                        .send(args[0].clone())
                         .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Null)
                 }
                 "try_send" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let item = TransferValue::from_value(&args[0])
-                        .map_err(|message| RuntimeError::new(line, message))?;
                     let sent = channel
                         .shared
-                        .try_send(item)
+                        .try_send(args[0].clone())
                         .map_err(|message| RuntimeError::new(line, message))?;
                     Ok(Value::Bool(sent))
                 }
                 "receive" => {
                     check_arity(method, &args, 0, 0, line)?;
                     match channel.shared.receive() {
-                        Some(item) => Ok(Value::Option(Rc::new(Some(
-                            item.into_value()
-                                .map_err(|message| RuntimeError::new(line, message))?,
-                        )))),
-                        None => Ok(Value::Option(Rc::new(None))),
+                        Some(item) => Ok(Value::Option(Arc::new(Some(item)))),
+                        None => Ok(Value::Option(Arc::new(None))),
                     }
                 }
                 "try_receive" => {
                     check_arity(method, &args, 0, 0, line)?;
                     match channel.shared.try_receive() {
-                        Some(item) => Ok(Value::Option(Rc::new(Some(
-                            item.into_value()
-                                .map_err(|message| RuntimeError::new(line, message))?,
-                        )))),
-                        None => Ok(Value::Option(Rc::new(None))),
+                        Some(item) => Ok(Value::Option(Arc::new(Some(item)))),
+                        None => Ok(Value::Option(Arc::new(None))),
                     }
                 }
                 "close" => {
@@ -1092,6 +1082,27 @@ impl Interpreter<'_> {
                 }
                 _ => Err(no_method(method, "channel", line)),
             }
+            Value::Mutex(lock) => match method {
+                "lock" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    lock.lock();
+                    Ok(Value::Null)
+                }
+                "try_lock" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Bool(lock.try_lock()))
+                }
+                "unlock" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    lock.unlock();
+                    Ok(Value::Null)
+                }
+                "is_locked" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Bool(lock.is_locked()))
+                }
+                _ => Err(no_method(method, "mutex", line)),
+            }
             other => Err(no_method(method, &other.type_name(), line)),
         }
     }
@@ -1109,9 +1120,9 @@ impl Interpreter<'_> {
             "alloc" => {
                 check_arity(method, &args, 1, 1, line)?;
                 let size = buffer_length(method, &args[0], line)?;
-                Ok(Value::Buffer(Rc::new(RefCell::new(BufferHandle::alloc(
+                Ok(Value::Buffer(Shared::new(BufferHandle::alloc(
                     size,
-                )))))
+                ))))
             }
             "from" => {
                 check_arity(method, &args, 1, 1, line)?;
@@ -1128,9 +1139,9 @@ impl Interpreter<'_> {
                         ));
                     }
                 };
-                Ok(Value::Buffer(Rc::new(RefCell::new(BufferHandle::from_bytes(
+                Ok(Value::Buffer(Shared::new(BufferHandle::from_bytes(
                     bytes,
-                )))))
+                ))))
             }
             _ => Err(RuntimeError::new(
                 line,

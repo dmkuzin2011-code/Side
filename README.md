@@ -597,9 +597,9 @@ set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:
 
 `async::fetch` runs one request and returns `Result` with the response body; `async::fetch_all` spawns every request as an independent `'static` tokio task, so they run concurrently, and returns a vec of `Result`s in the input order.
 
-### Workers and channels
+### Workers, channels and shared memory
 
-`go worker(args...)` starts a Go-style worker: a separate OS thread with its own interpreter, running the named function with the evaluated arguments. Workers share functions and `struct` definitions, but not variables — arguments are snapshotted into the worker, and values travel between workers through channels:
+`go worker(args...)` starts a Go-style worker: a separate OS thread with its own interpreter and stack, running the named function with the evaluated arguments. Workers share functions and `struct` definitions and receive their arguments and channel values by reference, so mutable values (structs, vecs, arrays, dicts, `Result`, `Option`, channels, mutexes) are the same objects on every worker — use a mutex to guard updates that must be atomic:
 
 ```side
 fn worker [ch] {
@@ -623,7 +623,42 @@ Channels are created with `channel([capacity])` (`channel()` is unbuffered, `cha
 - `try_receive()` — non-blocking `Option` (`None` when empty).
 - `close()`, `is_closed()`, `len()`, `capacity()`.
 
-Values sent through a channel or passed to `go` are deep-copied into a plain snapshot: ints, floats, strings, f-strings, bools, `null`, arrays, vecs, dicts, `Result`, `Option`, structs and channels themselves (a channel is a shared handle, so it can be passed to workers). Native handles (`file`, `process`, `connection`, `listener`, `library`, `buffer`) cannot be transferred. Each worker has its own `variables` and stack; it can use builtins, structs, functions, commands and `print`. The script waits for all spawned workers before exiting, and an uncaught error in a worker fails the script with the worker name and its trace. `go` followed by anything other than `name(...)` (for example `go build`) is still a normal command.
+`mutex()` creates a blocking lock that can be passed to workers or sent through channels:
+
+- `lock()` — waits until unlocked, then acquires it.
+- `try_lock()` — acquires and returns `true`, or returns `false` when already locked.
+- `unlock()` — releases the lock and wakes one waiting worker.
+- `is_locked()` — whether the lock is currently held.
+
+The lock is not reentrant: calling `lock()` twice from the same worker deadlocks, so always pair it with `unlock()`:
+
+```side
+struct Counter {
+    set value = 0;
+}
+
+fn bump [counter; lock; times; done] {
+    set i = 0;
+    while [ $i < $times ] {
+        lock.lock();
+        set counter.value = counter.value + 1;
+        lock.unlock();
+        set i = $i + 1;
+    }
+    done.send(true);
+}
+
+set counter = Counter(0);
+set lock = mutex();
+set done = channel(2);
+go bump($counter, $lock, 500, $done);
+go bump($counter, $lock, 500, $done);
+done.receive();
+done.receive();
+print(counter.value); # 1000
+```
+
+Every worker has its own `variables` and stack; it can use builtins, structs, functions, commands and `print`. The script waits for all spawned workers before exiting, and an uncaught error in a worker fails the script with the worker name and its trace. `go` followed by anything other than `name(...)` (for example `go build`) is still a normal command.
 
 ### Server sockets
 

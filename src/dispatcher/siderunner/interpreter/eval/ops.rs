@@ -1,15 +1,14 @@
-use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::super::ast::BinaryOp;
-use super::super::value::{IntKind, StdResult, Value};
+use super::super::value::{IntKind, Shared, StdResult, Value};
 use super::RuntimeError;
 
 pub(super) fn result_value(result: Result<String, String>) -> Value {
     match result {
-        Ok(body) => Value::Result(Rc::new(StdResult::Ok(Value::Str(body.into())))),
-        Err(error) => Value::Result(Rc::new(StdResult::Err(Value::Str(error.into())))),
+        Ok(body) => Value::Result(Arc::new(StdResult::Ok(Value::Str(body.into())))),
+        Err(error) => Value::Result(Arc::new(StdResult::Err(Value::Str(error.into())))),
     }
 }
 
@@ -283,12 +282,12 @@ pub(super) fn apply_binary(
             (Value::List(a), Value::List(b)) => {
                 let mut items = a.borrow().clone();
                 items.extend(b.borrow().iter().cloned());
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::List(Shared::new(items)))
             }
             (Value::Array(a), Value::Array(b)) => {
                 let mut items = a.borrow().clone();
                 items.extend(b.borrow().iter().cloned());
-                Ok(Value::Array(Rc::new(RefCell::new(items))))
+                Ok(Value::Array(Shared::new(items)))
             }
             _ => arithmetic(Arith::Add, left, right, line),
         },

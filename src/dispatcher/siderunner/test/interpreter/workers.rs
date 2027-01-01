@@ -114,14 +114,87 @@ fn worker_errors_surface_when_script_finishes() {
 }
 
 #[test]
-fn non_transferable_values_cannot_be_sent() {
-    let err = run_program(
-        "set ch = channel(1)\n\
-         set f = File(\"x.txt\", \"w\")\n\
-         $ch.send($f)\n",
+fn workers_share_structs_and_synchronize_with_mutex() {
+    let calls = run_program(
+        "struct Counter {\n\
+           set value = 0\n\
+         }\n\
+         fn bump [counter; lock; times; done] {\n\
+           set i = 0\n\
+           while [ $i < $times ] {\n\
+             lock.lock()\n\
+             set counter.value = counter.value + 1\n\
+             lock.unlock()\n\
+             set i = $i + 1\n\
+           }\n\
+           done.send(true)\n\
+         }\n\
+         set counter = Counter(0)\n\
+         set lock = mutex()\n\
+         set done = channel(2)\n\
+         go bump($counter, $lock, 500, $done)\n\
+         go bump($counter, $lock, 500, $done)\n\
+         done.receive()\n\
+         done.receive()\n\
+         set total = $counter.value\n\
+         echo $total\n",
     )
-    .unwrap_err();
-    assert!(err.contains("cannot send file"), "{err}");
+    .unwrap();
+    assert_eq!(calls, vec!["echo 1000"]);
+}
+
+#[test]
+fn channel_and_worker_share_lists_by_reference() {
+    let calls = run_program(
+        "fn collect [items; ch] {\n\
+           items.append(1)\n\
+           items.append(2)\n\
+           ch.send($items)\n\
+         }\n\
+         set items = Vec[0]\n\
+         set ch = channel(1)\n\
+         go collect($items, $ch)\n\
+         set received = ch.receive().unwrap()\n\
+         received.append(3)\n\
+         set left = len($items)\n\
+         set right = len($received)\n\
+         echo $left $right\n",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo 4 4"]);
+}
+
+#[test]
+fn mutex_supports_try_lock_is_locked_and_unlock() {
+    let calls = run_program(
+        "set lock = mutex()\n\
+         set first = lock.try_lock()\n\
+         set second = lock.try_lock()\n\
+         set locked = lock.is_locked()\n\
+         lock.unlock()\n\
+         set third = lock.try_lock()\n\
+         lock.unlock()\n\
+         set final = lock.is_locked()\n\
+         echo $first $second $locked $third $final\n",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo true false true true false"]);
+}
+
+#[test]
+fn mutex_and_shared_values_can_be_sent_over_channels() {
+    let calls = run_program(
+        "set ch = channel(1)\n\
+         set lock = mutex()\n\
+         ch.send($lock)\n\
+         set received = ch.receive().unwrap()\n\
+         set same = $received == $lock\n\
+         set acquired = received.try_lock()\n\
+         lock.unlock()\n\
+         echo $same $acquired\n",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo true true"]);
 }
 
 #[test]

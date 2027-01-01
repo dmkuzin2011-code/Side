@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::fmt;
@@ -6,7 +6,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -20,7 +19,7 @@ use super::lexer::Part;
 use super::modules::SourceMap;
 use super::stdlib::native::{self, ExternLibrary};
 use super::value::{
-    FileHandle, FileMode, StdResult, StructInstance, TransferValue, Value,
+    FileHandle, FileMode, Shared, StdResult, StructInstance, Value,
 };
 
 /// Identity-style hasher for interned symbols: avoids SipHash on every variable access
@@ -284,7 +283,7 @@ pub fn run_worker_function(
     program: Arc<Program>,
     source_map: SourceMap,
     function: Symbol,
-    args: Vec<TransferValue>,
+    args: Vec<Value>,
 ) -> Result<(), RuntimeError> {
     let mut runner = WorkerRunner;
     let line = program
@@ -296,14 +295,7 @@ pub fn run_worker_function(
         })
         .unwrap_or(0);
     let mut interpreter = create_interpreter(&program, &mut runner, &[], &source_map);
-    let mut values = Vec::with_capacity(args.len());
-    for arg in args {
-        values.push(
-            arg.into_value()
-                .map_err(|message| RuntimeError::new(line, message))?,
-        );
-    }
-    let result = interpreter.call_function(line, function, values);
+    let result = interpreter.call_function(line, function, args);
     let joined = interpreter.join_workers();
     result?;
     joined
@@ -315,7 +307,7 @@ fn create_interpreter<'a>(
     args: &[String],
     source_map: &'a SourceMap,
 ) -> Interpreter<'a> {
-    let mut functions: SymbolMap<Rc<Function>> = SymbolMap::default();
+    let mut functions: SymbolMap<Arc<Function>> = SymbolMap::default();
     for stmt in &program.stmts {
         if let Stmt::Function {
             line,
@@ -326,7 +318,7 @@ fn create_interpreter<'a>(
         {
             functions.insert(
                 *name,
-                Rc::new(Function {
+                Arc::new(Function {
                     params: params.clone(),
                     body: body.clone(),
                     line: *line,
@@ -336,7 +328,7 @@ fn create_interpreter<'a>(
     }
 
     let interner = &program.interner;
-    let mut structs: HashMap<String, Rc<StructDef>> = HashMap::new();
+    let mut structs: HashMap<String, Arc<StructDef>> = HashMap::new();
     for stmt in &program.stmts {
         if let Stmt::Struct {
             line,
@@ -347,7 +339,7 @@ fn create_interpreter<'a>(
             let struct_name = interner.name(*name).to_string();
             structs.insert(
                 struct_name.clone(),
-                Rc::new(StructDef {
+                Arc::new(StructDef {
                     name: struct_name,
                     line: *line,
                     fields: fields.clone(),
@@ -372,10 +364,10 @@ fn create_interpreter<'a>(
             }
         }
     }
-    let strings: Vec<Rc<str>> = interner
+    let strings: Vec<Arc<str>> = interner
         .names()
         .iter()
-        .map(|name| Rc::from(name.as_str()))
+        .map(|name| Arc::from(name.as_str()))
         .collect();
     Interpreter {
         runner,
@@ -405,14 +397,14 @@ fn create_interpreter<'a>(
 struct Interpreter<'a> {
     runner: &'a mut dyn CommandRunner,
     variables: SymbolMap<Value>,
-    functions: SymbolMap<Rc<Function>>,
-    structs: HashMap<String, Rc<StructDef>>,
+    functions: SymbolMap<Arc<Function>>,
+    structs: HashMap<String, Arc<StructDef>>,
     struct_methods: HashMap<String, HashMap<String, Symbol>>,
     worker_program: Arc<Program>,
     worker_source_map: SourceMap,
     workers: Vec<WorkerHandle>,
-    externs: HashMap<String, Rc<RefCell<ExternLibrary>>>,
-    extern_functions: HashMap<String, (Rc<RefCell<ExternLibrary>>, ExternFn)>,
+    externs: HashMap<String, Shared<ExternLibrary>>,
+    extern_functions: HashMap<String, (Shared<ExternLibrary>, ExternFn)>,
     last_status: Cell<i64>,
     args: Vec<String>,
     source_map: &'a SourceMap,
@@ -420,7 +412,7 @@ struct Interpreter<'a> {
     called_main: bool,
     interner: &'a Interner,
     /// String literals resolved once per run: `Expr::Str` clones the `Rc` only
-    strings: Vec<Rc<str>>,
+    strings: Vec<Arc<str>>,
     status_sym: Option<Symbol>,
     none_sym: Option<Symbol>,
     args_sym: Option<Symbol>,
@@ -614,12 +606,9 @@ impl Interpreter<'_> {
                         format!("unknown worker function `{function_name}`"),
                     ));
                 }
-                let mut transfer_args = Vec::with_capacity(args.len());
+                let mut worker_args = Vec::with_capacity(args.len());
                 for arg in args {
-                    let value = self.eval(arg, *line)?;
-                    transfer_args.push(TransferValue::from_value(&value).map_err(|message| {
-                        RuntimeError::new(*line, message)
-                    })?);
+                    worker_args.push(self.eval(arg, *line)?);
                 }
                 let program = self.worker_program.clone();
                 let source_map = self.worker_source_map.clone();
@@ -628,7 +617,7 @@ impl Interpreter<'_> {
                 let handle = std::thread::Builder::new()
                     .name(format!("side-{function_name}"))
                     .spawn(move || {
-                        run_worker_function(program, source_map, symbol, transfer_args)
+                        run_worker_function(program, source_map, symbol, worker_args)
                             .map_err(|error| error.to_string())
                     })
                     .map_err(|error| {
@@ -658,7 +647,7 @@ impl Interpreter<'_> {
                     None => {
                         let loaded = ExternLibrary::load(library)
                             .map_err(|message| RuntimeError::new(*line, message))?;
-                        let handle = Rc::new(RefCell::new(loaded));
+                        let handle = Shared::new(loaded);
                         self.externs.insert(namespace.clone(), handle.clone());
                         handle
                     }
@@ -755,7 +744,7 @@ impl Interpreter<'_> {
                 .collect()),
             Value::Str(text) | Value::FString(text) => Ok(text
                 .chars()
-                .map(|c| Value::Str(Rc::from(c.to_string())))
+                .map(|c| Value::Str(Arc::from(c.to_string())))
                 .collect()),
             other => Err(RuntimeError::new(
                 line,
@@ -776,15 +765,15 @@ impl Interpreter<'_> {
             return Ok(Value::Int(self.last_status.get()));
         }
         if Some(name) == self.none_sym {
-            return Ok(Value::Option(Rc::new(None)));
+            return Ok(Value::Option(Arc::new(None)));
         }
         if Some(name) == self.args_sym {
             let items = self
                 .args
                 .iter()
-                .map(|arg| Value::Str(Rc::from(arg.as_str())))
+                .map(|arg| Value::Str(Arc::from(arg.as_str())))
                 .collect::<Vec<_>>();
-            return Ok(Value::List(Rc::new(RefCell::new(items))));
+            return Ok(Value::List(Shared::new(items)));
         }
         Err(RuntimeError::new(
             line,
@@ -798,14 +787,14 @@ impl Interpreter<'_> {
         }
         match name {
             "status" => Ok(Value::Int(self.last_status.get())),
-            "None" => Ok(Value::Option(Rc::new(None))),
+            "None" => Ok(Value::Option(Arc::new(None))),
             "args" => {
                 let items = self
                     .args
                     .iter()
-                    .map(|arg| Value::Str(Rc::from(arg.as_str())))
+                    .map(|arg| Value::Str(Arc::from(arg.as_str())))
                     .collect::<Vec<_>>();
-                Ok(Value::List(Rc::new(RefCell::new(items))))
+                Ok(Value::List(Shared::new(items)))
             }
             _ => Err(RuntimeError::new(
                 line,
@@ -892,7 +881,7 @@ impl Interpreter<'_> {
                 for item in items {
                     values.push(self.eval(item, line)?);
                 }
-                Ok(Value::Array(Rc::new(RefCell::new(values))))
+                Ok(Value::Array(Shared::new(values)))
             }
             Expr::ArrayRepeat {
                 line: repeat_line,
@@ -914,14 +903,14 @@ impl Interpreter<'_> {
                     ));
                 }
                 let items = vec![value; count as usize];
-                Ok(Value::Array(Rc::new(RefCell::new(items))))
+                Ok(Value::Array(Shared::new(items)))
             }
             Expr::ListLit(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {
                     values.push(self.eval(item, line)?);
                 }
-                Ok(Value::List(Rc::new(RefCell::new(values))))
+                Ok(Value::List(Shared::new(values)))
             }
             Expr::DictLit(pairs) => {
                 let mut map = BTreeMap::new();
@@ -937,7 +926,7 @@ impl Interpreter<'_> {
                     let value = self.eval(value, line)?;
                     map.insert(key, value);
                 }
-                Ok(Value::Dict(Rc::new(RefCell::new(map))))
+                Ok(Value::Dict(Shared::new(map)))
             }
             Expr::Range { line, .. } => Err(RuntimeError::new(
                 *line,
@@ -1055,16 +1044,16 @@ impl Interpreter<'_> {
             };
             fields.push((field.name.clone(), value));
         }
-        Ok(Value::Struct(Rc::new(RefCell::new(StructInstance {
+        Ok(Value::Struct(Shared::new(StructInstance {
             type_name: def.name.clone(),
             fields,
-        }))))
+        })))
     }
 
     fn call_struct_method(
         &mut self,
         line: usize,
-        instance: Rc<RefCell<StructInstance>>,
+        instance: Shared<StructInstance>,
         method: &str,
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
@@ -1168,7 +1157,7 @@ impl Interpreter<'_> {
     fn call_extern(
         &mut self,
         line: usize,
-        library: &Rc<RefCell<ExternLibrary>>,
+        library: &Shared<ExternLibrary>,
         function: &ExternFn,
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
@@ -1230,34 +1219,34 @@ impl Interpreter<'_> {
             return Ok(());
         };
         let mut map = BTreeMap::new();
-        map.insert("event".to_string(), Value::Str(Rc::from(name)));
+        map.insert("event".to_string(), Value::Str(Arc::from(name)));
         map.insert(
             "command".to_string(),
-            Value::Str(Rc::from(context.command.as_str())),
+            Value::Str(Arc::from(context.command.as_str())),
         );
         map.insert(
             "target".to_string(),
-            Value::Str(Rc::from(context.target.as_str())),
+            Value::Str(Arc::from(context.target.as_str())),
         );
         let args: Vec<Value> = self
             .args
             .iter()
-            .map(|arg| Value::Str(Rc::from(arg.as_str())))
+            .map(|arg| Value::Str(Arc::from(arg.as_str())))
             .collect();
-        map.insert("args".to_string(), Value::List(Rc::new(RefCell::new(args))));
+        map.insert("args".to_string(), Value::List(Shared::new(args)));
         if let Some(dir) = &context.project_dir {
-            map.insert("project".to_string(), Value::Str(Rc::from(dir.as_str())));
+            map.insert("project".to_string(), Value::Str(Arc::from(dir.as_str())));
         }
         map.insert("status".to_string(), Value::Int(status));
         map.insert(
             "error".to_string(),
             match error {
-                Some(message) => Value::Option(Rc::new(Some(Value::Str(Rc::from(message))))),
-                None => Value::Option(Rc::new(None)),
+                Some(message) => Value::Option(Arc::new(Some(Value::Str(Arc::from(message))))),
+                None => Value::Option(Arc::new(None)),
             },
         );
         let line = function.line;
-        let context_value = Value::Dict(Rc::new(RefCell::new(map)));
+        let context_value = Value::Dict(Shared::new(map));
         self.call_function(line, symbol, vec![context_value])?;
         Ok(())
     }

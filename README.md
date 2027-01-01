@@ -463,37 +463,56 @@ Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`
 
 ### Packages
 
-Official packages live in [`packages/`](packages/): [`json`](packages/json/README.md) (parse/stringify), [`url`](packages/url/README.md) (parse, query strings, percent-encoding), [`base64`](packages/base64/README.md) (encode/decode) and [`math`](packages/math/README.md) (trigonometry, roots including Quake III `rsqrt`, rounding).
+Official packages live in [`packages/`](packages/): [`json`](packages/json/README.md) (parse/stringify), [`url`](packages/url/README.md) (parse, query strings, percent-encoding), [`base64`](packages/base64/README.md) (encode/decode), [`math`](packages/math/README.md) (trigonometry, roots including Quake III `rsqrt`, rounding) and [`fetch`](packages/fetch/README.md) (download files and folders from URLs, GitHub and GitLab without git).
 
-`side pkg` installs modules into `.venv` and records them in `side.lock`:
+`side pkg` installs modules, native libraries and extensions into `.venv` and records them in `side.lock`:
 
 ```sh
 side pkg add math ./math.side                      # a single-file module
 side pkg add mathx ./lib                           # a package directory
-side pkg add json https://github.com/dmkuzin2011-code/Side.git   # from the Side repository
+side pkg add math=./math.side json=./packages/json # several modules at once
+side pkg add json https://github.com/dmkuzin2011-code/Side.git   # from GitHub without git
+side pkg add json https://github.com/dmkuzin2011-code/Side/tree/main/packages/json
 side pkg add json https://github.com/user/monorepo.git#libs/json # explicit subdirectory
+side pkg add libfoo https://example.com/releases/libfoo.so       # a native .so/.dll/.dylib
+side pkg add demo https://example.com/demo.vsix                  # an extension archive
+side pkg add mylib ./mylib.dll                     # local native library
 side pkg list
-side pkg remove math
+side pkg remove math json
 ```
 
-A package is either a single `<name>.side` file or a directory with an entry point `<name>/<name>.side` or `<name>/mod.side`; `#include super::<name>` finds both. Git sources are cloned with `--depth 1`; the package is looked up at the repository root, in `packages/<name>`, in `<name>`, or in the `#subdir` given in the source. A package directory may contain a `side.toml` manifest:
+**Sources without git.** GitHub (`github.com/owner/repo`, `/tree/<ref>/<dir>`, `/blob/<ref>/<file>`, `/archive/<ref>.zip`) and GitLab (`gitlab.com/group/repo`, `/-/tree/<ref>/<dir>`, `/-/blob/<ref>/<file>`) URLs are downloaded as archives or raw files using `curl` — no git repository is cloned. Local `.zip` and `.vsix` archives are extracted too. Other git URLs (`*.git`, `git@…`, `file://` repositories) are still cloned with `--depth 1`.
+
+**Recursive lookup.** After extraction or cloning the package root is looked up recursively: the root itself, an explicit `#subdir`, `packages/<name>`, `<name>`, or any nested directory that contains the module entry (preferring a `side.toml` whose `[package] name` matches).
+
+**Dependencies.** A project or package `side.toml` can list dependencies; `side pkg install` installs them all (or only the named ones), and package dependencies are installed recursively:
 
 ```toml
 [package]
-name = "mathx"
+name = "app"
 version = "0.1.0"
+
+[dependencies]
+json = "./packages/json"
+fetch = { git = "https://github.com/dmkuzin2011-code/Side/tree/main/packages/fetch" }
+url = { url = "https://example.com/url.zip" }
 ```
 
-`side.lock` stores the name, source, version and the git commit of every installed package:
+```sh
+side pkg install          # every [dependencies] entry
+side pkg install json     # only json
+```
+
+**Package kinds.** A package is a Side module (`<name>.side` or a directory with `<name>/<name>.side` / `<name>/mod.side`), a **native** package (`.dll` / `.so` / `.dylib` files, placed in `.venv/<name>/` and found by `native::load`), or an **extension** (`.vsix`/`.zip` archives extracted into `.venv/<name>/`). `side.lock` records name, source, version, git commit and kind:
 
 ```toml
 [[package]]
-name = "mathx"
-source = "./lib"
-version = "0.1.0"
+name = "mylib"
+source = "./mylib.dll"
+kind = "native"
 ```
 
-Git sources are cloned with `--depth 1`; local paths are copied. If the installed package has no module entry, the installation is rolled back.
+If the installed package has no module entry, native library or archive content, the installation is rolled back. Native libraries are searched in `.venv/`, `.venv/lib/`, `.venv/<name>/`, `.venv/<name>/lib/` and their platform subfolders (`windows-x64`, `linux-x64`, `macos-arm64`, …).
 
 ### Files
 

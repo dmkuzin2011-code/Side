@@ -1,8 +1,11 @@
-use std::fs;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use zip::ZipArchive;
 
 /// One installed module recorded in `side.lock`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +16,9 @@ pub struct PackageEntry {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// `side` (default), `native` or `extension`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// `side.lock` — the list of packages installed into `.venv`
@@ -22,11 +28,13 @@ pub struct LockFile {
     pub package: Vec<PackageEntry>,
 }
 
-/// Optional `side.toml` manifest inside a package
+/// Optional `side.toml` manifest inside a package or project
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PackageManifest {
     #[serde(default)]
     pub package: ManifestInfo,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, DependencySpec>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -37,12 +45,62 @@ pub struct ManifestInfo {
     pub version: Option<String>,
 }
 
+/// `[dependencies]` entry: `name = "source"` or a table with `path`/`git`/`url`/`source`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DependencySpec {
+    Source(String),
+    Detailed {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        git: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        version: Option<String>,
+    },
+}
+
+impl DependencySpec {
+    pub fn source(&self) -> Option<String> {
+        match self {
+            Self::Source(source) => Some(source.clone()),
+            Self::Detailed {
+                path,
+                git,
+                url,
+                source,
+                ..
+            } => path
+                .clone()
+                .or_else(|| git.clone())
+                .or_else(|| url.clone())
+                .or_else(|| source.clone()),
+        }
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        match self {
+            Self::Source(_) => None,
+            Self::Detailed { version, .. } => version.as_deref(),
+        }
+    }
+}
+
 pub fn lock_path() -> PathBuf {
     PathBuf::from("side.lock")
 }
 
 pub fn venv_dir() -> PathBuf {
     PathBuf::from(".venv")
+}
+
+/// Project manifest with `[dependencies]` used by `side pkg install`
+pub fn manifest_path() -> PathBuf {
+    PathBuf::from("side.toml")
 }
 
 /// Package names become file and directory names, so keep them simple
@@ -117,6 +175,20 @@ fn copy_dir_all(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn move_dir(from: &Path, to: &Path) -> Result<(), String> {
+    if from == to {
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_dir_all(from, to)?;
+    remove_path(from)
+}
+
 fn remove_path(path: &Path) -> Result<(), String> {
     if path.is_dir() {
         fs::remove_dir_all(path).map_err(|e| format!("remove {}: {e}", path.display()))
@@ -142,18 +214,487 @@ fn package_entry_exists(dir: &Path, name: &str) -> bool {
         || dir.join("mod.side").is_file()
 }
 
-/// Splits `url#subdir` for git sources
-fn split_source(source: &str) -> (&str, Option<&str>) {
-    if let Some((url, subdir)) = source.split_once('#') {
-        if is_git_source(url) && !subdir.is_empty() {
-            return (url, Some(subdir));
+fn is_native_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".dll") || lower.ends_with(".so") || lower.ends_with(".dylib")
+}
+
+fn is_archive_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".zip") || lower.ends_with(".vsix")
+}
+
+fn is_extension_file_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".vsix")
+}
+
+/// Splits `url#subdir` for remote sources
+fn split_fragment(source: &str) -> (&str, Option<&str>) {
+    if let Some((base, subdir)) = source.split_once('#') {
+        let remote = base.starts_with("http://")
+            || base.starts_with("https://")
+            || base.starts_with("git@")
+            || base.starts_with("ssh://")
+            || base.starts_with("file://");
+        if (remote || Path::new(base).exists()) && !subdir.is_empty() {
+            return (base, Some(subdir.trim_matches('/')));
         }
     }
     (source, None)
 }
 
+enum ResolvedSource {
+    Local {
+        path: PathBuf,
+        subdir: Option<String>,
+    },
+    Git {
+        url: String,
+        subdir: Option<String>,
+    },
+    Archive {
+        url: String,
+        subdir: Option<String>,
+    },
+    RemoteFile {
+        url: String,
+        file_name: String,
+    },
+}
+
+fn file_url_to_path(url: &str) -> PathBuf {
+    let raw = url.strip_prefix("file://").unwrap_or(url);
+    let bytes = raw.as_bytes();
+    if cfg!(windows) && raw.starts_with('/') && bytes.get(1).is_some_and(|b| b.is_ascii_alphabetic()) && bytes.get(2) == Some(&b':') {
+        return PathBuf::from(&raw[1..]);
+    }
+    PathBuf::from(raw)
+}
+
+fn resolve_remote(source: &str, subdir: Option<&str>) -> ResolvedSource {
+    if let Some(resolved) = parse_github(source, subdir) {
+        return resolved;
+    }
+    if let Some(resolved) = parse_gitlab(source, subdir) {
+        return resolved;
+    }
+    if let Some(rest) = source
+        .strip_prefix("https://raw.githubusercontent.com/")
+        .or_else(|| source.strip_prefix("http://raw.githubusercontent.com/"))
+    {
+        let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.len() >= 4 {
+            return ResolvedSource::RemoteFile {
+                url: source.to_string(),
+                file_name: segments.last().unwrap().to_string(),
+            };
+        }
+    }
+    let path_part = source.split(['?', '#']).next().unwrap_or(source);
+    let file_name = path_part.rsplit('/').next().unwrap_or("").to_string();
+    if is_archive_file_name(&file_name) {
+        return ResolvedSource::Archive {
+            url: source.to_string(),
+            subdir: subdir.map(str::to_string),
+        };
+    }
+    if is_native_file_name(&file_name) || file_name.ends_with(".side") {
+        return ResolvedSource::RemoteFile {
+            url: source.to_string(),
+            file_name,
+        };
+    }
+    ResolvedSource::Git {
+        url: source.to_string(),
+        subdir: subdir.map(str::to_string),
+    }
+}
+
+fn parse_github(source: &str, fragment: Option<&str>) -> Option<ResolvedSource> {
+    let rest = source
+        .strip_prefix("https://github.com/")
+        .or_else(|| source.strip_prefix("http://github.com/"))?;
+    let rest = rest.split(['?']).next().unwrap_or(rest);
+    let segments: Vec<&str> = rest
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1].trim_end_matches(".git");
+    let tail = &segments[2..];
+    let tree_subdir = |rest: &[&str]| -> Option<String> {
+        if rest.is_empty() {
+            fragment.map(str::to_string)
+        } else {
+            let joined = rest.join("/");
+            match fragment {
+                Some(fragment) => Some(format!("{joined}/{fragment}")),
+                None => Some(joined),
+            }
+        }
+    };
+    match tail.first().copied() {
+        None => Some(ResolvedSource::Archive {
+            url: format!("https://github.com/{owner}/{repo}/archive/HEAD.zip"),
+            subdir: fragment.map(str::to_string),
+        }),
+        Some("tree") if tail.len() >= 2 => {
+            let ref_name = tail[1];
+            Some(ResolvedSource::Archive {
+                url: format!("https://github.com/{owner}/{repo}/archive/{ref_name}.zip"),
+                subdir: tree_subdir(&tail[2..]),
+            })
+        }
+        Some("blob") if tail.len() >= 3 => {
+            let ref_name = tail[1];
+            let file_path = tail[2..].join("/");
+            Some(ResolvedSource::RemoteFile {
+                url: format!("https://raw.githubusercontent.com/{owner}/{repo}/{ref_name}/{file_path}"),
+                file_name: tail.last().unwrap().to_string(),
+            })
+        }
+        Some("raw") if tail.len() >= 3 => {
+            let ref_name = tail[1];
+            let file_path = tail[2..].join("/");
+            Some(ResolvedSource::RemoteFile {
+                url: format!("https://raw.githubusercontent.com/{owner}/{repo}/{ref_name}/{file_path}"),
+                file_name: tail.last().unwrap().to_string(),
+            })
+        }
+        Some("archive") if tail.len() >= 2 => {
+            let name = tail[1..].join("/");
+            let file_name = if name.ends_with(".zip") {
+                name
+            } else {
+                format!("{name}.zip")
+            };
+            Some(ResolvedSource::Archive {
+                url: format!("https://github.com/{owner}/{repo}/archive/{file_name}"),
+                subdir: fragment.map(str::to_string),
+            })
+        }
+        _ => Some(ResolvedSource::Archive {
+            url: format!("https://github.com/{owner}/{repo}/archive/HEAD.zip"),
+            subdir: tree_subdir(tail),
+        }),
+    }
+}
+
+fn parse_gitlab(source: &str, fragment: Option<&str>) -> Option<ResolvedSource> {
+    let rest = source
+        .strip_prefix("https://gitlab.com/")
+        .or_else(|| source.strip_prefix("http://gitlab.com/"))?;
+    let rest = rest.split(['?']).next().unwrap_or(rest);
+    let (project_part, action_part) = match rest.split_once("/-/") {
+        Some((project, action)) => (project, Some(action)),
+        None => (rest, None),
+    };
+    let segments: Vec<&str> = project_part
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let repo = segments.last().unwrap().trim_end_matches(".git");
+    let mut project_segments: Vec<&str> = segments[..segments.len() - 1].to_vec();
+    project_segments.push(repo);
+    let project_path = project_segments.join("/");
+    let encoded = project_path.replace('/', "%2F");
+    let archive_url = |ref_name: Option<&str>| match ref_name {
+        Some(ref_name) => format!(
+            "https://gitlab.com/api/v4/projects/{encoded}/repository/archive.zip?sha={ref_name}"
+        ),
+        None => format!("https://gitlab.com/api/v4/projects/{encoded}/repository/archive.zip"),
+    };
+    match action_part {
+        Some(action) => {
+            let segs: Vec<&str> = action
+                .trim_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            match segs.first().copied() {
+                Some("tree") if segs.len() >= 2 => {
+                    let ref_name = segs[1];
+                    let subdir = if segs.len() > 2 {
+                        let joined = segs[2..].join("/");
+                        match fragment {
+                            Some(fragment) => Some(format!("{joined}/{fragment}")),
+                            None => Some(joined),
+                        }
+                    } else {
+                        fragment.map(str::to_string)
+                    };
+                    Some(ResolvedSource::Archive {
+                        url: archive_url(Some(ref_name)),
+                        subdir,
+                    })
+                }
+                Some("blob") if segs.len() >= 3 => Some(ResolvedSource::RemoteFile {
+                    url: format!(
+                        "https://gitlab.com/{project_path}/-/raw/{}/{}",
+                        segs[1],
+                        segs[2..].join("/")
+                    ),
+                    file_name: segs.last().unwrap().to_string(),
+                }),
+                _ => Some(ResolvedSource::Archive {
+                    url: archive_url(None),
+                    subdir: fragment.map(str::to_string),
+                }),
+            }
+        }
+        None => Some(ResolvedSource::Archive {
+            url: archive_url(None),
+            subdir: fragment.map(str::to_string),
+        }),
+    }
+}
+
+fn resolve_source(source: &str) -> Result<ResolvedSource, String> {
+    let (base, fragment) = split_fragment(source);
+    if base.starts_with("http://") || base.starts_with("https://") {
+        return Ok(resolve_remote(base, fragment));
+    }
+    if let Some(path_text) = base.strip_prefix("file://") {
+        let path = file_url_to_path(path_text);
+        if path.is_file() {
+            return Ok(ResolvedSource::Local {
+                path,
+                subdir: fragment.map(str::to_string),
+            });
+        }
+        if path.is_dir() {
+            if path.join(".git").exists() {
+                return Ok(ResolvedSource::Git {
+                    url: base.to_string(),
+                    subdir: fragment.map(str::to_string),
+                });
+            }
+            return Ok(ResolvedSource::Local {
+                path,
+                subdir: fragment.map(str::to_string),
+            });
+        }
+        return Err(format!("package source not found: {source}"));
+    }
+    if base.starts_with("git@") || base.starts_with("ssh://") || base.ends_with(".git") {
+        return Ok(ResolvedSource::Git {
+            url: base.to_string(),
+            subdir: fragment.map(str::to_string),
+        });
+    }
+    let path = PathBuf::from(base);
+    if !path.exists() {
+        return Err(format!("package source not found: {source}"));
+    }
+    Ok(ResolvedSource::Local {
+        path,
+        subdir: fragment.map(str::to_string),
+    })
+}
+
+fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    if let Some(path_text) = url.strip_prefix("file://") {
+        let path = file_url_to_path(path_text);
+        fs::copy(&path, dest).map_err(|e| format!("copy {}: {e}", path.display()))?;
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let output = Command::new("curl")
+        .args(["-fsSL", "--retry", "2", "-o"])
+        .arg(dest)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("failed to run curl to download {url}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "download failed for {url}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn archive_root_prefix(names: &[String]) -> Option<String> {
+    let mut root: Option<&str> = None;
+    for name in names {
+        let trimmed = name.trim_start_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((first, rest)) = trimmed.split_once('/') else {
+            return None;
+        };
+        if rest.is_empty() && !name.ends_with('/') {
+            return None;
+        }
+        match root {
+            None => root = Some(first),
+            Some(existing) if existing != first => return None,
+            _ => {}
+        }
+    }
+    root.map(str::to_string)
+}
+
+fn safe_relative_path(name: &str) -> Option<PathBuf> {
+    let mut path = PathBuf::new();
+    for part in name.replace('\\', "/").split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') {
+            return None;
+        }
+        path.push(part);
+    }
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Extracts a `.zip`/`.vsix` archive into `dest`. A single common top-level
+/// directory (GitHub/GitLab archives) is stripped automatically, and `subdir`
+/// limits extraction to that folder with the prefix removed.
+fn extract_zip(
+    archive_path: &Path,
+    dest: &Path,
+    subdir: Option<&str>,
+) -> Result<(), String> {
+    let file = File::open(archive_path)
+        .map_err(|e| format!("open archive {}: {e}", archive_path.display()))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| format!("invalid archive {}: {e}", archive_path.display()))?;
+    let names: Vec<String> = (0..archive.len())
+        .map(|index| {
+            archive
+                .by_index(index)
+                .map(|entry| entry.name().map(|name| name.to_string()))
+                .map_err(|e| format!("read archive: {e}"))
+                .and_then(|name| name.map_err(|e| format!("read archive name: {e}")))
+        })
+        .collect::<Result<_, _>>()?;
+    let root = archive_root_prefix(&names);
+    let subdir = subdir.map(|sub| sub.trim_matches('/').to_string());
+    let sub_prefix = subdir.as_ref().map(|sub| format!("{sub}/"));
+    let mut matched = 0usize;
+
+    fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| format!("read archive entry: {e}"))?;
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("read archive name: {e}"))?
+            .to_string();
+        let mut relative = raw_name.replace('\\', "/");
+        if let Some(root) = &root {
+            let prefix = format!("{root}/");
+            if let Some(rest) = relative.strip_prefix(&prefix) {
+                relative = rest.to_string();
+            } else if relative == *root {
+                continue;
+            } else {
+                continue;
+            }
+        }
+        if let Some(sub) = &subdir {
+            if relative.trim_end_matches('/') == sub {
+                matched += 1;
+                continue;
+            }
+            let Some(rest) = relative.strip_prefix(sub_prefix.as_ref().unwrap()) else {
+                continue;
+            };
+            relative = rest.to_string();
+        }
+        if relative.is_empty() {
+            continue;
+        }
+        matched += 1;
+        let Some(relative_path) = safe_relative_path(&relative) else {
+            return Err(format!("unsafe path `{raw_name}` in archive"));
+        };
+        let target = dest.join(&relative_path);
+        if entry.is_dir() || raw_name.ends_with('/') {
+            fs::create_dir_all(&target)
+                .map_err(|e| format!("create {}: {e}", target.display()))?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        let mut out = File::create(&target)
+            .map_err(|e| format!("create {}: {e}", target.display()))?;
+        io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("extract {}: {e}", target.display()))?;
+    }
+    if matched == 0 {
+        if let Some(sub) = subdir {
+            return Err(format!("path `{sub}` not found in archive"));
+        }
+    }
+    Ok(())
+}
+
+fn collect_package_candidates(
+    dir: &Path,
+    name: &str,
+    depth: usize,
+    candidates: &mut Vec<(usize, bool, PathBuf)>,
+) {
+    if depth > 12 {
+        return;
+    }
+    let manifest = read_manifest(dir);
+    let manifest_match = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.package.name.as_deref())
+        == Some(name);
+    if package_entry_exists(dir, name) {
+        candidates.push((depth, manifest_match, dir.to_path_buf()));
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    children.sort();
+    for child in children {
+        let Some(child_name) = child.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if matches!(
+            child_name,
+            ".git" | ".venv" | "node_modules" | "target" | "dist" | "build"
+        ) || child_name.starts_with('.')
+        {
+            continue;
+        }
+        collect_package_candidates(&child, name, depth + 1, candidates);
+    }
+}
+
 /// Finds the package root inside an installed directory: the directory itself,
-/// an explicit `#subdir`, `packages/<name>` or `<name>`
+/// an explicit `#subdir`, `packages/<name>`, `<name>`, or any nested directory
+/// (recursively) that looks like the package
 fn find_package_root(dir: &Path, name: &str, subdir: Option<&str>) -> Option<PathBuf> {
     if package_entry_exists(dir, name) {
         return Some(dir.to_path_buf());
@@ -169,7 +710,39 @@ fn find_package_root(dir: &Path, name: &str, subdir: Option<&str>) -> Option<Pat
             return Some(candidate);
         }
     }
-    None
+    let mut candidates = Vec::new();
+    collect_package_candidates(dir, name, 0, &mut candidates);
+    candidates.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    candidates.into_iter().next().map(|(_, _, path)| path)
+}
+
+fn contains_native_file(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if contains_native_file(&path) {
+                return true;
+            }
+        } else if let Some(name) = path.file_name().and_then(|value| value.to_str())
+            && is_native_file_name(name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn dir_is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(true)
 }
 
 fn git_commit(dir: &Path) -> Option<String> {
@@ -190,81 +763,267 @@ fn git_commit(dir: &Path) -> Option<String> {
     }
 }
 
-/// Installs a package into `venv` and records it in `lock_path`
-pub fn install(
-    name: &str,
-    source: &str,
-    venv: &Path,
-    lock_path: &Path,
-) -> Result<PackageEntry, String> {
-    validate_name(name)?;
-    fs::create_dir_all(venv).map_err(|e| format!("create {}: {e}", venv.display()))?;
-
-    let target_dir = venv.join(name);
-    let target_file = venv.join(format!("{name}.side"));
-    remove_path(&target_dir)?;
-    remove_path(&target_file)?;
-
-    let (source_url, subdir) = split_source(source);
-    let mut version = None;
-    let mut commit = None;
-
-    if is_git_source(source_url) {
-        let output = Command::new("git")
-            .args(["clone", "--depth", "1", "--quiet", source_url])
-            .arg(&target_dir)
-            .output()
-            .map_err(|e| format!("failed to run git: {e}"))?;
-        if !output.status.success() {
-            let _ = remove_path(&target_dir);
-            return Err(format!(
-                "git clone {source_url} failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        commit = git_commit(&target_dir);
-        if let Some(manifest) = read_manifest(&target_dir) {
-            version = manifest.package.version;
-        }
+fn conventional_native_name(name: &str) -> String {
+    if cfg!(target_os = "windows") {
+        format!("{name}.dll")
+    } else if cfg!(target_os = "macos") {
+        format!("lib{name}.dylib")
     } else {
-        let source_path = Path::new(source_url);
-        if source_path.is_file() {
-            fs::copy(source_path, &target_file)
-                .map_err(|e| format!("copy {}: {e}", source_path.display()))?;
-        } else if source_path.is_dir() {
-            copy_dir_all(source_path, &target_dir)?;
-            if let Some(manifest) = read_manifest(&target_dir) {
-                version = manifest.package.version;
-            }
-        } else {
-            return Err(format!("package source not found: {source}"));
+        format!("lib{name}.so")
+    }
+}
+
+fn is_relative_path_source(source: &str) -> bool {
+    !(source.starts_with("http://")
+        || source.starts_with("https://")
+        || source.starts_with("file://")
+        || source.starts_with("git@")
+        || source.starts_with("ssh://")
+        || Path::new(source).is_absolute())
+}
+
+struct InstallContext {
+    venv: PathBuf,
+    lock_path: PathBuf,
+    visited: HashSet<String>,
+}
+
+impl InstallContext {
+    fn new(venv: &Path, lock_path: &Path) -> Self {
+        Self {
+            venv: venv.to_path_buf(),
+            lock_path: lock_path.to_path_buf(),
+            visited: HashSet::new(),
         }
     }
+}
 
-    if let Some(root) = find_package_root(&target_dir, name, subdir) {
-        if root != target_dir {
-            let staging = venv.join(format!(".{name}.staging"));
-            remove_path(&staging)?;
-            copy_dir_all(&root, &staging)?;
-            remove_path(&target_dir)?;
-            if let Err(e) = fs::rename(&staging, &target_dir) {
-                let _ = remove_path(&staging);
-                return Err(format!("failed to install package `{name}`: {e}"));
+fn install_recursive(
+    name: &str,
+    source: &str,
+    context: &mut InstallContext,
+) -> Result<PackageEntry, String> {
+    validate_name(name)?;
+    if !context.visited.insert(name.to_string()) {
+        return load_lock(&context.lock_path)?
+            .package
+            .into_iter()
+            .find(|package| package.name == name)
+            .ok_or_else(|| format!("dependency cycle involving `{name}`"));
+    }
+    fs::create_dir_all(&context.venv)
+        .map_err(|e| format!("create {}: {e}", context.venv.display()))?;
+
+    let target_dir = context.venv.join(name);
+    let target_file = context.venv.join(format!("{name}.side"));
+    let staging = context.venv.join(format!(".{name}.staging"));
+    let download_dir = context.venv.join(format!(".{name}.download"));
+    remove_path(&target_dir)?;
+    remove_path(&target_file)?;
+    remove_path(&staging)?;
+    remove_path(&download_dir)?;
+
+    let resolved = resolve_source(source)?;
+    let mut version = None;
+    let mut commit = None;
+    let mut kind: Option<String> = None;
+    let mut single_module: Option<PathBuf> = None;
+    let mut extension_source = false;
+    let mut archive_source = false;
+    let mut source_base_dir: Option<PathBuf> = None;
+    let mut resolved_deps: Vec<(String, String)> = Vec::new();
+
+    let result: Result<(), String> = (|| {
+        match resolved {
+            ResolvedSource::Local { path, subdir } => {
+                if path.is_file() {
+                    let file_name = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or(name)
+                        .to_string();
+                    if is_archive_file_name(&file_name) {
+                        extension_source = is_extension_file_name(&file_name);
+                        archive_source = true;
+                        extract_zip(&path, &staging, subdir.as_deref())?;
+                    } else if is_native_file_name(&file_name) {
+                        fs::create_dir_all(&staging)
+                            .map_err(|e| format!("create {}: {e}", staging.display()))?;
+                        fs::copy(&path, staging.join(&file_name))
+                            .map_err(|e| format!("copy {}: {e}", path.display()))?;
+                        let conventional = conventional_native_name(name);
+                        if conventional != file_name {
+                            fs::create_dir_all(staging.join("lib"))
+                                .map_err(|e| format!("create staging: {e}"))?;
+                            let target = staging.join("lib").join(&conventional);
+                            fs::copy(&path, &target)
+                                .map_err(|e| format!("copy {}: {e}", path.display()))?;
+                        }
+                        kind = Some("native".into());
+                    } else {
+                        single_module = Some(path);
+                    }
+                } else if path.is_dir() {
+                    copy_dir_all(&path, &staging)?;
+                    source_base_dir = Some(match &subdir {
+                        Some(sub) if path.join(sub).is_dir() => path.join(sub),
+                        _ => path.clone(),
+                    });
+                } else {
+                    return Err(format!("package source not found: {source}"));
+                }
             }
-            if version.is_none() {
-                if let Some(manifest) = read_manifest(&target_dir) {
-                    version = manifest.package.version;
+            ResolvedSource::Git { url, subdir } => {
+                let output = Command::new("git")
+                    .args(["clone", "--depth", "1", "--quiet", &url])
+                    .arg(&staging)
+                    .output()
+                    .map_err(|e| format!("failed to run git: {e}"))?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "git clone {url} failed: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+                commit = git_commit(&staging);
+                let _ = subdir;
+            }
+            ResolvedSource::Archive { url, subdir } => {
+                fs::create_dir_all(&download_dir)
+                    .map_err(|e| format!("create {}: {e}", download_dir.display()))?;
+                let archive_file = download_dir.join("archive.zip");
+                download_file(&url, &archive_file)?;
+                let path_part = url.split(['?', '#']).next().unwrap_or(&url);
+                extension_source = is_extension_file_name(path_part);
+                archive_source = true;
+                extract_zip(&archive_file, &staging, subdir.as_deref())?;
+            }
+            ResolvedSource::RemoteFile { url, file_name } => {
+                fs::create_dir_all(&download_dir)
+                    .map_err(|e| format!("create {}: {e}", download_dir.display()))?;
+                let downloaded = download_dir.join(&file_name);
+                download_file(&url, &downloaded)?;
+                if is_archive_file_name(&file_name) {
+                    extension_source = is_extension_file_name(&file_name);
+                    archive_source = true;
+                    extract_zip(&downloaded, &staging, None)?;
+                } else if is_native_file_name(&file_name) {
+                    fs::create_dir_all(&staging)
+                        .map_err(|e| format!("create {}: {e}", staging.display()))?;
+                    fs::copy(&downloaded, staging.join(&file_name))
+                        .map_err(|e| format!("copy {}: {e}", downloaded.display()))?;
+                    let conventional = conventional_native_name(name);
+                    if conventional != file_name {
+                        fs::create_dir_all(staging.join("lib"))
+                            .map_err(|e| format!("create staging: {e}"))?;
+                        fs::copy(&downloaded, staging.join("lib").join(&conventional))
+                            .map_err(|e| format!("copy {}: {e}", downloaded.display()))?;
+                    }
+                    kind = Some("native".into());
+                } else {
+                    single_module = Some(downloaded);
                 }
             }
         }
-    }
 
-    if !module_entry_exists(venv, name) {
+        if let Some(module_path) = single_module {
+            fs::copy(&module_path, &target_file)
+                .map_err(|e| format!("copy {}: {e}", module_path.display()))?;
+            return Ok(());
+        }
+
+        let subdir_hint = match split_fragment(source) {
+            (_, Some(subdir)) => Some(subdir.to_string()),
+            _ => None,
+        };
+
+        let root = find_package_root(&staging, name, subdir_hint.as_deref());
+        if let Some(root) = root {
+            let manifest = read_manifest(&root);
+            if let Some(manifest) = manifest {
+                version = manifest.package.version.clone();
+                let deps_base = source_base_dir.clone().unwrap_or_else(|| root.clone());
+                for (dep_name, spec) in &manifest.dependencies {
+                    if context.visited.contains(dep_name) {
+                        continue;
+                    }
+                    validate_name(dep_name)?;
+                    let Some(dep_source) = spec.source() else {
+                        return Err(format!(
+                            "dependency `{dep_name}` of `{name}` has no source (use path/git/url/source)"
+                        ));
+                    };
+                    let resolved_dep = if is_relative_path_source(&dep_source) {
+                        let candidate = deps_base.join(&dep_source);
+                        if candidate.exists() {
+                            fs::canonicalize(&candidate)
+                                .unwrap_or(candidate)
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            dep_source
+                        }
+                    } else {
+                        dep_source
+                    };
+                    resolved_deps.push((dep_name.clone(), resolved_dep));
+                }
+            }
+            if root == staging {
+                move_dir(&staging, &target_dir)?;
+            } else {
+                move_dir(&root, &target_dir)?;
+            }
+            kind = None;
+        } else if contains_native_file(&staging) {
+            if kind.is_none() {
+                kind = Some("native".into());
+            }
+            move_dir(&staging, &target_dir)?;
+        } else if extension_source || (archive_source && !dir_is_empty(&staging)) {
+            kind = Some("extension".into());
+            move_dir(&staging, &target_dir)?;
+        } else {
+            return Err(format!(
+                "package `{name}` has no module entry: expected .venv/{name}.side, .venv/{name}/{name}.side or .venv/{name}/mod.side"
+            ));
+        }
+
+        if kind.is_none() && !module_entry_exists(&context.venv, name) {
+            return Err(format!(
+                "package `{name}` has no module entry: expected .venv/{name}.side, .venv/{name}/{name}.side or .venv/{name}/mod.side"
+            ));
+        }
+
+        if version.is_none() {
+            if let Some(manifest) = read_manifest(&target_dir) {
+                version = manifest.package.version.clone();
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = result {
         let _ = remove_path(&target_dir);
         let _ = remove_path(&target_file);
-        return Err(format!(
-            "package `{name}` has no module entry: expected .venv/{name}.side, .venv/{name}/{name}.side or .venv/{name}/mod.side"
-        ));
+        let _ = remove_path(&staging);
+        let _ = remove_path(&download_dir);
+        context.visited.remove(name);
+        return Err(error);
+    }
+
+    if kind.is_none() {
+        for (dep_name, dep_source) in &resolved_deps {
+            if let Err(error) = install_recursive(dep_name, dep_source, context) {
+                let _ = remove_path(&target_dir);
+                let _ = remove_path(&target_file);
+                let _ = remove_path(&staging);
+                let _ = remove_path(&download_dir);
+                return Err(format!(
+                    "failed to install dependency `{dep_name}` of `{name}`: {error}"
+                ));
+            }
+        }
     }
 
     let entry = PackageEntry {
@@ -272,13 +1031,134 @@ pub fn install(
         source: source.to_string(),
         version,
         commit,
+        kind,
     };
 
-    let mut lock = load_lock(lock_path)?;
-    lock.package.retain(|pkg| pkg.name != name);
+    let mut lock = load_lock(&context.lock_path)?;
+    lock.package.retain(|package| package.name != name);
     lock.package.push(entry.clone());
-    save_lock(lock_path, &lock)?;
+    save_lock(&context.lock_path, &lock)?;
+
+    let _ = remove_path(&staging);
+    let _ = remove_path(&download_dir);
     Ok(entry)
+}
+
+/// Installs a package into `venv` and records it in `lock_path`; dependencies
+/// from the package's `side.toml` are installed recursively
+pub fn install(
+    name: &str,
+    source: &str,
+    venv: &Path,
+    lock_path: &Path,
+) -> Result<PackageEntry, String> {
+    let mut context = InstallContext::new(venv, lock_path);
+    install_recursive(name, source, &mut context)
+}
+
+/// Installs several `(name, source)` packages in one call
+pub fn install_many(
+    packages: &[(String, String)],
+    venv: &Path,
+    lock_path: &Path,
+) -> Result<Vec<PackageEntry>, String> {
+    let mut context = InstallContext::new(venv, lock_path);
+    let mut entries = Vec::new();
+    for (name, source) in packages {
+        entries.push(install_recursive(name, source, &mut context)?);
+    }
+    Ok(entries)
+}
+
+/// Installs dependencies from `[dependencies]` in `manifest_path` (all, or only
+/// the named ones)
+pub fn install_manifest(
+    manifest_path: &Path,
+    names: &[String],
+    venv: &Path,
+    lock_path: &Path,
+) -> Result<Vec<PackageEntry>, String> {
+    let content = fs::read_to_string(manifest_path).map_err(|e| {
+        format!(
+            "cannot read manifest {}: {e} (create it with a [dependencies] section)",
+            manifest_path.display()
+        )
+    })?;
+    let manifest: PackageManifest = toml::from_str(&content)
+        .map_err(|e| format!("failed to parse {}: {e}", manifest_path.display()))?;
+    let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut selected: Vec<(&String, &DependencySpec)> = Vec::new();
+    if names.is_empty() {
+        selected.extend(manifest.dependencies.iter());
+    } else {
+        for name in names {
+            let Some(spec) = manifest.dependencies.get(name) else {
+                return Err(format!(
+                    "package `{name}` is not listed in [dependencies] of {}",
+                    manifest_path.display()
+                ));
+            };
+            selected.push((manifest.dependencies.get_key_value(name).unwrap().0, spec));
+        }
+    }
+    let mut context = InstallContext::new(venv, lock_path);
+    let mut entries = Vec::new();
+    for (name, spec) in selected {
+        validate_name(name)?;
+        let Some(source) = spec.source() else {
+            return Err(format!(
+                "dependency `{name}` in {} has no source (use path/git/url/source)",
+                manifest_path.display()
+            ));
+        };
+        let source = if is_relative_path_source(&source) {
+            let candidate = base_dir.join(&source);
+            if candidate.exists() {
+                candidate.to_string_lossy().into_owned()
+            } else {
+                source
+            }
+        } else {
+            source
+        };
+        entries.push(install_recursive(name, &source, &mut context)?);
+    }
+    Ok(entries)
+}
+
+/// Parses `side pkg add` arguments: positional pairs (`name source ...`) or
+/// `name=source` entries
+pub fn parse_add_specs(args: &[String]) -> Result<Vec<(String, String)>, String> {
+    if args.is_empty() {
+        return Err("expected <name> <source> pairs or name=source entries".into());
+    }
+    let all_assignments = args.iter().all(|arg| {
+        arg.split_once('=')
+            .is_some_and(|(name, _)| validate_name(name).is_ok())
+    });
+    let mut specs = Vec::new();
+    if all_assignments {
+        for arg in args {
+            let (name, source) = arg.split_once('=').unwrap();
+            validate_name(name)?;
+            if source.is_empty() {
+                return Err(format!("package `{name}` has an empty source"));
+            }
+            specs.push((name.to_string(), source.to_string()));
+        }
+    } else {
+        if args.len() % 2 != 0 {
+            return Err(
+                "expected <name> <source> pairs or name=source entries; got an odd number of arguments"
+                    .into(),
+            );
+        }
+        for pair in args.chunks(2) {
+            validate_name(&pair[0])?;
+            specs.push((pair[0].clone(), pair[1].clone()));
+        }
+    }
+    Ok(specs)
 }
 
 /// Removes a package from `.venv` and `side.lock`; returns `false` when it was not installed
@@ -316,6 +1196,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        let file = File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in entries {
+            zip.start_file(*name, options).unwrap();
+            std::io::Write::write_all(&mut zip, content.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
     }
 
     #[test]
@@ -522,11 +1413,240 @@ mod tests {
                 source: "https://example.com/math.git".into(),
                 version: Some("0.1.0".into()),
                 commit: Some("abc123".into()),
+                kind: None,
             }],
         };
         save_lock(&lock, &file).unwrap();
         let loaded = load_lock(&lock).unwrap();
         assert_eq!(loaded, file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_add_specs_accepts_pairs_and_assignments() {
+        let pairs = vec!["math".to_string(), "./math.side".to_string()];
+        assert_eq!(
+            parse_add_specs(&pairs).unwrap(),
+            vec![("math".into(), "./math.side".into())]
+        );
+        let multiple = vec![
+            "math".to_string(),
+            "./math.side".to_string(),
+            "json".to_string(),
+            "./json".to_string(),
+        ];
+        assert_eq!(
+            parse_add_specs(&multiple).unwrap(),
+            vec![
+                ("math".into(), "./math.side".into()),
+                ("json".into(), "./json".into())
+            ]
+        );
+        let assignments = vec![
+            "math=./math.side".to_string(),
+            "json=https://github.com/u/r/tree/main/packages/json".to_string(),
+        ];
+        assert_eq!(
+            parse_add_specs(&assignments).unwrap(),
+            vec![
+                ("math".into(), "./math.side".into()),
+                (
+                    "json".into(),
+                    "https://github.com/u/r/tree/main/packages/json".into()
+                )
+            ]
+        );
+        assert!(parse_add_specs(&["only-one".to_string()]).is_err());
+    }
+
+    #[test]
+    fn resolve_github_and_gitlab_sources() {
+        match resolve_source("https://github.com/owner/repo").unwrap() {
+            ResolvedSource::Archive { url, subdir } => {
+                assert_eq!(url, "https://github.com/owner/repo/archive/HEAD.zip");
+                assert_eq!(subdir, None);
+            }
+            _ => panic!("expected archive source"),
+        }
+        match resolve_source("https://github.com/owner/repo/tree/dev/libs/json").unwrap() {
+            ResolvedSource::Archive { url, subdir } => {
+                assert_eq!(url, "https://github.com/owner/repo/archive/dev.zip");
+                assert_eq!(subdir.as_deref(), Some("libs/json"));
+            }
+            _ => panic!("expected archive source"),
+        }
+        match resolve_source("https://github.com/owner/repo/blob/main/math.side").unwrap() {
+            ResolvedSource::RemoteFile { url, file_name } => {
+                assert_eq!(
+                    url,
+                    "https://raw.githubusercontent.com/owner/repo/main/math.side"
+                );
+                assert_eq!(file_name, "math.side");
+            }
+            _ => panic!("expected remote file source"),
+        }
+        match resolve_source("https://gitlab.com/group/sub/repo/-/tree/main/libs/json").unwrap() {
+            ResolvedSource::Archive { url, subdir } => {
+                assert!(url.contains("projects/group%2Fsub%2Frepo/repository/archive.zip"));
+                assert!(url.contains("sha=main"));
+                assert_eq!(subdir.as_deref(), Some("libs/json"));
+            }
+            _ => panic!("expected archive source"),
+        }
+    }
+
+    #[test]
+    fn install_zip_archive_finds_nested_package() {
+        let dir = temp_dir("zip");
+        let archive = dir.join("repo.zip");
+        write_zip(
+            &archive,
+            &[
+                ("repo-main/README.md", "readme"),
+                (
+                    "repo-main/packages/hello/side.toml",
+                    "[package]\nname = \"hello\"\nversion = \"0.4.0\"\n",
+                ),
+                (
+                    "repo-main/packages/hello/hello.side",
+                    "fn hi [] { return \"hi\"; }\n",
+                ),
+                (
+                    "repo-main/packages/hello/sub/extra.side",
+                    "fn extra [] { return 1; }\n",
+                ),
+            ],
+        );
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("hello", archive.to_str().unwrap(), &venv, &lock).unwrap();
+        assert_eq!(entry.version.as_deref(), Some("0.4.0"));
+        assert!(venv.join("hello").join("hello.side").is_file());
+        assert!(venv.join("hello").join("sub").join("extra.side").is_file());
+        assert!(!venv.join("hello").join("packages").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_zip_archive_with_subdir() {
+        let dir = temp_dir("zip-subdir");
+        let archive = dir.join("repo.zip");
+        write_zip(
+            &archive,
+            &[
+                ("repo-main/libs/hello/mod.side", "fn hi [] { return \"hi\"; }\n"),
+                ("repo-main/other/file.txt", "other"),
+            ],
+        );
+        let source = format!("{}#libs/hello", archive.display());
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("hello", &source, &venv, &lock).unwrap();
+        assert_eq!(entry.kind, None);
+        assert!(venv.join("hello").join("mod.side").is_file());
+        assert!(!venv.join("hello").join("other").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_native_library_file() {
+        let dir = temp_dir("native");
+        let source = dir.join("foo.dll");
+        fs::write(&source, b"not really a dll").unwrap();
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("foo", source.to_str().unwrap(), &venv, &lock).unwrap();
+        assert_eq!(entry.kind.as_deref(), Some("native"));
+        assert!(venv.join("foo").join("foo.dll").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_extension_vsix_archive() {
+        let dir = temp_dir("vsix");
+        let archive = dir.join("ext.vsix");
+        write_zip(
+            &archive,
+            &[
+                ("extension/package.json", "{\"name\": \"demo\"}"),
+                ("extension.vsixmanifest", "<PackageManifest/>"),
+            ],
+        );
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entry = install("demo", archive.to_str().unwrap(), &venv, &lock).unwrap();
+        assert_eq!(entry.kind.as_deref(), Some("extension"));
+        assert!(venv.join("demo").join("extension").join("package.json").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_dependencies_recursively() {
+        let dir = temp_dir("deps");
+        let dep = dir.join("dep");
+        fs::create_dir_all(&dep).unwrap();
+        fs::write(dep.join("dep.side"), "fn dep [] { return 1; }\n").unwrap();
+
+        let app = dir.join("app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(
+            app.join("side.toml"),
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .unwrap();
+        fs::write(app.join("app.side"), "fn app [] { return 2; }\n").unwrap();
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+
+        let entry = install("app", app.to_str().unwrap(), &venv, &lock).unwrap();
+        assert_eq!(entry.name, "app");
+        assert!(venv.join("app").join("app.side").is_file());
+        assert!(venv.join("dep").join("dep.side").is_file());
+        let packages = list(&lock).unwrap();
+        assert_eq!(
+            packages.iter().map(|pkg| pkg.name.as_str()).collect::<Vec<_>>(),
+            vec!["app", "dep"]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_many_and_manifest() {
+        let dir = temp_dir("many");
+        let a = dir.join("a.side");
+        let b = dir.join("b.side");
+        fs::write(&a, "fn a [] { return 1; }\n").unwrap();
+        fs::write(&b, "fn b [] { return 2; }\n").unwrap();
+        let venv = dir.join(".venv");
+        let lock = dir.join("side.lock");
+        let entries = install_many(
+            &[
+                ("a".into(), a.to_str().unwrap().into()),
+                ("b".into(), b.to_str().unwrap().into()),
+            ],
+            &venv,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(venv.join("a.side").is_file());
+        assert!(venv.join("b.side").is_file());
+
+        let manifest = dir.join("side.toml");
+        fs::write(
+            &manifest,
+            "[dependencies]\na = \"./a.side\"\nb = { path = \"./b.side\" }\n",
+        )
+        .unwrap();
+        let venv2 = dir.join(".venv2");
+        let lock2 = dir.join("side2.lock");
+        let installed = install_manifest(&manifest, &[], &venv2, &lock2).unwrap();
+        assert_eq!(installed.len(), 2);
+        assert!(venv2.join("a.side").is_file());
+        assert!(venv2.join("b.side").is_file());
+        let only_b = install_manifest(&manifest, &["b".into()], &venv2, &lock2).unwrap();
+        assert_eq!(only_b.len(), 1);
+        assert!(install_manifest(&manifest, &["missing".into()], &venv2, &lock2).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,10 +1,10 @@
 use std::fmt;
 
 use super::ast::{
-    BinaryOp, Expr, ExternFn, ExternType, Interner, LValue, Param, Pattern, Program, Stmt, Symbol,
-    UnaryOp,
+    BinaryOp, Expr, ExternFn, ExternType, FStringPart, Interner, LValue, Param, Pattern, Program,
+    Stmt, Symbol, UnaryOp,
 };
-use super::lexer::{Part, Token, TokenKind, Word, lex};
+use super::lexer::{FPart, Part, Token, TokenKind, Word, lex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -121,6 +121,7 @@ fn parse_expr_snippet(
     text: &str,
     line: usize,
     interner: &mut Interner,
+    context: &str,
 ) -> Result<Expr, ParseError> {
     let tokens = lex(text).map_err(|mut error| {
         error.line = line;
@@ -137,7 +138,7 @@ fn parse_expr_snippet(
     if parser.peek().is_some() {
         return Err(ParseError {
             line,
-            message: "unexpected token in default value".into(),
+            message: format!("unexpected token in {context}"),
         });
     }
     Ok(expr)
@@ -170,6 +171,7 @@ pub fn parse(source: &str) -> Result<Program, ParseError> {
 fn describe_token(kind: &TokenKind) -> String {
     match kind {
         TokenKind::Word(word) => format!("`{}`", word.raw_text()),
+        TokenKind::FString(_) => "f-string".into(),
         TokenKind::LParen => "`(`".into(),
         TokenKind::RParen => "`)`".into(),
         TokenKind::LBrace => "`{`".into(),
@@ -391,7 +393,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             self.skip_separators();
             let Some(token) = self.peek() else { break };
             match &token.kind {
-                TokenKind::Word(_) => {}
+                TokenKind::Word(_) | TokenKind::FString(_) => {}
                 TokenKind::RBrace => break,
                 _ => {
                     return Err(ParseError {
@@ -492,7 +494,9 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                 line,
                 message: format!("unexpected `{}`", self.peek_keyword().unwrap_or("")),
             }),
-            None if self.looks_like_expression_stmt() => {
+            None if self.looks_like_expression_stmt()
+                || matches!(self.peek().map(|t| &t.kind), Some(TokenKind::FString(_))) =>
+            {
                 let expr = self.parse_expr()?;
                 Ok(Stmt::ExprStmt { line, expr })
             }
@@ -530,13 +534,19 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     }
 
     fn parse_command(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let mut words = Vec::new();
+        let mut words: Vec<Expr> = Vec::new();
         while let Some(token) = self.peek() {
             match &token.kind {
                 TokenKind::Word(word) => {
                     let word = word.clone();
                     self.advance();
-                    words.push(word);
+                    words.push(self.word_to_arg(&word));
+                }
+                TokenKind::FString(parts) => {
+                    let parts = parts.clone();
+                    let token_line = token.line;
+                    self.advance();
+                    words.push(self.parse_fstring_parts(&parts, token_line)?);
                 }
                 TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace => break,
                 _ => {
@@ -551,13 +561,27 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             }
         }
         let mut words = words.into_iter();
-        let first = words.next().expect("command has at least one word");
-        let name = self.word_to_arg(&first);
-        let mut args = Vec::new();
-        for word in words {
-            args.push(self.word_to_arg(&word));
-        }
+        let name = words.next().expect("command has at least one word");
+        let args: Vec<Expr> = words.collect();
         Ok(Stmt::Command { line, name, args })
+    }
+
+    fn parse_fstring_parts(
+        &mut self,
+        parts: &[FPart],
+        line: usize,
+    ) -> Result<Expr, ParseError> {
+        let mut out = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                FPart::Text(text) => out.push(FStringPart::Text(text.clone())),
+                FPart::Expr(code) => {
+                    let expr = parse_expr_snippet(code, line, self.interner, "f-string expression")?;
+                    out.push(FStringPart::Expr(expr));
+                }
+            }
+        }
+        Ok(Expr::FString(out))
     }
 
     fn parse_set(&mut self, line: usize) -> Result<Stmt, ParseError> {
@@ -1100,7 +1124,12 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                         }
                         Some((name, rest)) => (
                             name.to_string(),
-                            Some(parse_expr_snippet(rest.trim(), line, self.interner)?),
+                            Some(parse_expr_snippet(
+                                rest.trim(),
+                                line,
+                                self.interner,
+                                "default value",
+                            )?),
                         ),
                         None => (text, None),
                     };
@@ -1267,6 +1296,10 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             TokenKind::Word(word) => {
                 self.advance();
                 self.parse_word_primary(word)?
+            }
+            TokenKind::FString(parts) => {
+                self.advance();
+                self.parse_fstring_parts(&parts, line)?
             }
             TokenKind::CmdSub => {
                 self.advance();

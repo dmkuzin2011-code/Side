@@ -20,7 +20,7 @@ pub use eval::{
 };
 #[allow(unused_imports)]
 pub use formatter::{FormatOptions, format_source};
-pub use lexer::{Part, TokenKind, Word, lex};
+pub use lexer::{FPart, Part, TokenKind, Word, lex};
 #[allow(unused_imports)]
 pub use modules::{PluginSource, SourceLocation, SourceMap, expand_includes, expand_with_plugins};
 #[allow(unused_imports)]

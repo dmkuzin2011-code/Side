@@ -246,13 +246,35 @@ if [ tasks.contains("build") ] {
 
 ### Types and operators
 
-- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`, `buffer`.
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `fstring` (`f"hi {name}"`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`, `buffer`.
 - Integer literals: decimal (`42`), hex (`0x5f3759df`), binary (`0b1010`), octal (`0o17`), with `_` separators (`1_000_000`, `1_000.5`). Prefixed literals wrap to 64-bit two's complement, so `0xFFFFFFFFFFFFFFFF` is `-1` — handy for C flags and masks.
 - Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. In expressions a variable may be written with or without `$` (`$name` or `name`); the command form (`print $name;`) still requires `$`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
 - Fixed-width types (explicit, used at FFI boundaries): `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`.
 - Comments: `# ...` and `// ...` run to the end of the line, `/* ... */` is a block comment. A line that starts with `#include` (followed by a space) is a module import, not a comment.
+
+### F-strings
+
+Python-style f-strings interpolate expressions written in `{ }` inside `f"…"` or `f'…'` literals. Expressions use the normal `.side` syntax (variables with or without `$`, calls, operators, nested strings); `{{` and `}}` produce literal braces, and `$` in the text is literal:
+
+```side
+set name = "Side";
+set n = 3;
+set s = f"Hello, {name}! {n + 1} * 2 = {(n + 1) * 2}";
+print($s);                    # Hello, Side! 4 * 2 = 8
+print(f"braces {{}} and {name.upper()}");   # braces {} and SIDE
+```
+
+An f-string is its own type — `typeof($s)` reports `fstring` — that inherits all string behaviour: it works with `len`, indexing, iteration, `+`, comparisons, every string method (`upper`, `split`, `starts_with`, …), `print`, file/network writes and anywhere a string argument is expected. `str($s)` converts it to a plain `string`.
+
+Strings and f-strings also have a `format` method with positional placeholders: `{}` takes the next argument and `{0}` an explicit index; `{{`/`}}` are literal braces. Calling `.format()` with no arguments on an f-string returns it as a plain `string`:
+
+```side
+print("{} + {} = {}".format(1, 2, 3));   # 1 + 2 = 3
+print("{1} {0}".format("a", "b"));        # b a
+print(typeof(f"hi {1}".format()));        # string
+```
 
 ### Fixed-width numbers
 
@@ -315,7 +337,7 @@ set d["c"] = 3;
 print($fixed[0], $d["a"], $items[-1]);
 ```
 
-Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `index`, `clear`, `reverse`, `copy`; dicts — `keys`, `values`, `get`, `contains`, `pop`, `clear`; arrays — `copy`, `to_list`, `reverse`; strings — `upper`, `lower`, `strip`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `find`.
+Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `index`, `clear`, `reverse`, `copy`; dicts — `keys`, `values`, `get`, `contains`, `pop`, `clear`; arrays — `copy`, `to_list`, `reverse`; strings and f-strings — `upper`, `lower`, `strip`, `split`, `replace`, `contains`, `starts_with`, `ends_with`, `find`, `format`.
 
 ### Functions
 

@@ -89,6 +89,12 @@ pub enum BinaryOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum FStringPart {
+    Text(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Int(i64),
     Float(f64),
@@ -97,6 +103,8 @@ pub enum Expr {
     Var(Symbol),
     /// String with `$var` interpolation, e.g. `"hello $name"`
     Template(Vec<Part>),
+    /// Python-like f-string: `f"hello {name}"`
+    FString(Vec<FStringPart>),
     /// Output of `$(command args...)`, trimmed
     Capture {
         line: usize,

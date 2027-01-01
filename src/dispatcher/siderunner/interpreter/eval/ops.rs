@@ -78,7 +78,7 @@ pub(super) fn index_get(object: &Value, index: &Value, line: usize) -> Result<Va
             Ok(items[position].clone())
         }
         Value::Dict(map) => {
-            let Value::Str(key) = index else {
+            let (Value::Str(key) | Value::FString(key)) = index else {
                 return Err(RuntimeError::new(
                     line,
                     format!("dict keys must be strings, got {}", index.type_name()),
@@ -89,7 +89,7 @@ pub(super) fn index_get(object: &Value, index: &Value, line: usize) -> Result<Va
                 .cloned()
                 .ok_or_else(|| RuntimeError::new(line, format!("key `{key}` not found")))
         }
-        Value::Str(text) => {
+        Value::Str(text) | Value::FString(text) => {
             let Value::Int(index) = index else {
                 return Err(RuntimeError::new(
                     line,
@@ -131,7 +131,7 @@ pub(super) fn index_set(
             Ok(())
         }
         Value::Dict(map) => {
-            let Value::Str(key) = index else {
+            let (Value::Str(key) | Value::FString(key)) = index else {
                 return Err(RuntimeError::new(
                     line,
                     format!("dict keys must be strings, got {}", index.type_name()),
@@ -140,7 +140,7 @@ pub(super) fn index_set(
             map.borrow_mut().insert(key.to_string(), value);
             Ok(())
         }
-        Value::Str(_) => Err(RuntimeError::new(line, "strings are immutable")),
+        Value::Str(_) | Value::FString(_) => Err(RuntimeError::new(line, "strings are immutable")),
         other => Err(RuntimeError::new(
             line,
             format!("{} cannot be assigned by index", other.type_name()),
@@ -274,7 +274,7 @@ pub(super) fn apply_binary(
         BinaryOp::Eq => Ok(Value::Bool(values_equal(&left, &right))),
         BinaryOp::NotEq => Ok(Value::Bool(!values_equal(&left, &right))),
         BinaryOp::Add => match (&left, &right) {
-            (Value::Str(a), Value::Str(b)) => {
+            (Value::Str(a) | Value::FString(a), Value::Str(b) | Value::FString(b)) => {
                 let mut out = String::with_capacity(a.len() + b.len());
                 out.push_str(a);
                 out.push_str(b);
@@ -310,7 +310,7 @@ pub(super) fn compare_order(
     line: usize,
     test: fn(Ordering) -> bool,
 ) -> Result<Value, RuntimeError> {
-    if let (Value::Str(a), Value::Str(b)) = (left, right) {
+    if let (Value::Str(a) | Value::FString(a), Value::Str(b) | Value::FString(b)) = (left, right) {
         return Ok(Value::Bool(test(a.cmp(b))));
     }
     if let Some((a, b)) = numeric_pair(left, right) {

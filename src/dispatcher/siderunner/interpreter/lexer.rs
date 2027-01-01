@@ -6,6 +6,13 @@ pub enum Part {
     Var(String),
 }
 
+/// One piece of an f-string literal: literal text or raw expression source
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FPart {
+    Text(String),
+    Expr(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
     pub parts: Vec<Part>,
@@ -50,6 +57,7 @@ impl Word {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     Word(Word),
+    FString(Vec<FPart>),
     LParen,
     RParen,
     LBrace,
@@ -165,6 +173,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
                 chars.next();
                 chars.next();
                 TokenKind::CmdSub
+            }
+            'f' | 'F' if matches!(chars.clone().nth(1), Some('"' | '\'')) => {
+                TokenKind::FString(lex_fstring(&mut chars, line)?)
             }
             _ => TokenKind::Word(lex_word(&mut chars, line)?),
         };
@@ -288,6 +299,123 @@ fn lex_word(
         quoted,
         line,
     })
+}
+
+/// Lexes an f-string literal `f"…"` / `f'…'`: `{expr}` parts hold raw expression
+/// source parsed later, `{{` / `}}` produce literal braces
+fn lex_fstring(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    line: usize,
+) -> Result<Vec<FPart>, ParseError> {
+    fn unclosed(line: usize) -> ParseError {
+        ParseError {
+            line,
+            message: "unclosed quote".into(),
+        }
+    }
+
+    chars.next(); // `f`
+    let quote = chars.next().expect("f-string starts with a quote");
+    let mut parts: Vec<FPart> = Vec::new();
+    let mut text = String::new();
+
+    loop {
+        match chars.next() {
+            None => return Err(unclosed(line)),
+            Some(ch) if ch == quote => break,
+            Some('\\') => match chars.next() {
+                Some('n') => text.push('\n'),
+                Some('r') => text.push('\r'),
+                Some('t') => text.push('\t'),
+                Some('0') => text.push('\0'),
+                Some('$') => text.push('$'),
+                Some('{') => text.push('{'),
+                Some('}') => text.push('}'),
+                Some(esc) => text.push(esc),
+                None => return Err(unclosed(line)),
+            },
+            Some('{') => {
+                if chars.peek() == Some(&'{') {
+                    chars.next();
+                    text.push('{');
+                    continue;
+                }
+                if !text.is_empty() {
+                    parts.push(FPart::Text(std::mem::take(&mut text)));
+                }
+                let mut code = String::new();
+                let mut depth = 1usize;
+                loop {
+                    match chars.next() {
+                        None => {
+                            return Err(ParseError {
+                                line,
+                                message: "unclosed `{` in f-string".into(),
+                            });
+                        }
+                        Some('{') => {
+                            depth += 1;
+                            code.push('{');
+                        }
+                        Some('}') => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            code.push('}');
+                        }
+                        Some(inner_quote @ ('"' | '\'')) => {
+                            code.push(inner_quote);
+                            loop {
+                                match chars.next() {
+                                    None => return Err(unclosed(line)),
+                                    Some('\\') => {
+                                        code.push('\\');
+                                        match chars.next() {
+                                            Some(esc) => code.push(esc),
+                                            None => return Err(unclosed(line)),
+                                        }
+                                    }
+                                    Some(ch) => {
+                                        code.push(ch);
+                                        if ch == inner_quote {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(ch) => code.push(ch),
+                    }
+                }
+                let code = code.trim().to_string();
+                if code.is_empty() {
+                    return Err(ParseError {
+                        line,
+                        message: "empty `{}` in f-string".into(),
+                    });
+                }
+                parts.push(FPart::Expr(code));
+            }
+            Some('}') => {
+                if chars.peek() == Some(&'}') {
+                    chars.next();
+                    text.push('}');
+                    continue;
+                }
+                return Err(ParseError {
+                    line,
+                    message: "single `}` in f-string; use `}}` for a literal brace".into(),
+                });
+            }
+            Some(ch) => text.push(ch),
+        }
+    }
+
+    if !text.is_empty() || parts.is_empty() {
+        parts.push(FPart::Text(text));
+    }
+    Ok(parts)
 }
 
 /// Reads `$name` or `${name}` if the next characters form one, without consuming on failure

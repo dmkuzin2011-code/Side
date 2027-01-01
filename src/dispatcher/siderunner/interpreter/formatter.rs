@@ -181,6 +181,12 @@ fn tokenize_line(line: &str) -> (Vec<Tok>, bool) {
             i += 1;
             continue;
         }
+        if matches!(c, 'f' | 'F') && matches!(chars.get(i + 1), Some('"') | Some('\'')) {
+            let start = i;
+            i = skip_fstring(&chars, i);
+            toks.push(Tok::Str(chars[start..i].iter().collect()));
+            continue;
+        }
         if c == '"' || c == '\'' {
             let start = i;
             i = skip_quoted(&chars, i);
@@ -206,6 +212,10 @@ fn tokenize_line(line: &str) -> (Vec<Tok>, bool) {
                 i = skip_quoted(&chars, i);
                 continue;
             }
+            if matches!(ch, 'f' | 'F') && matches!(chars.get(i + 1), Some('"') | Some('\'')) {
+                i = skip_fstring(&chars, i);
+                continue;
+            }
             if ch == '$' && i + 1 < chars.len() && chars[i + 1] == '(' {
                 i = skip_cmd_sub(&chars, i);
                 continue;
@@ -227,6 +237,50 @@ fn skip_quoted(chars: &[char], start: usize) -> usize {
         }
         if chars[i] == quote {
             return i + 1;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn skip_fstring(chars: &[char], start: usize) -> usize {
+    let quote = chars[start + 1];
+    let mut i = start + 2;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' {
+            i += 2;
+            continue;
+        }
+        if ch == quote {
+            return i + 1;
+        }
+        if ch == '{' {
+            if chars.get(i + 1) == Some(&'{') {
+                i += 2;
+                continue;
+            }
+            let mut depth = 1usize;
+            i += 1;
+            while i < chars.len() && depth > 0 {
+                match chars[i] {
+                    '{' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    '}' => {
+                        depth -= 1;
+                        i += 1;
+                    }
+                    '"' | '\'' => i = skip_quoted(chars, i),
+                    _ => i += 1,
+                }
+            }
+            continue;
+        }
+        if ch == '}' && chars.get(i + 1) == Some(&'}') {
+            i += 2;
+            continue;
         }
         i += 1;
     }

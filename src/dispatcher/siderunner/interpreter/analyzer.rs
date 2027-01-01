@@ -8,7 +8,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use super::ast::{BinaryOp, Expr, LValue, Pattern, Program, Stmt, Symbol, UnaryOp};
+use super::ast::{
+    BinaryOp, Expr, FStringPart, LValue, Pattern, Program, Stmt, Symbol, UnaryOp,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
@@ -206,6 +208,13 @@ impl<'a> Analyzer<'a> {
         match expr {
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Var(_) => {}
             Expr::Template(_) => {}
+            Expr::FString(parts) => {
+                for part in parts {
+                    if let FStringPart::Expr(expr) = part {
+                        self.expr(expr, ctx, line);
+                    }
+                }
+            }
             Expr::Capture { line, name, args } => {
                 self.expr(name, ctx, *line);
                 for arg in args {

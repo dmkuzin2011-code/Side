@@ -6,6 +6,7 @@ mod entry;
 mod errors;
 mod eval;
 mod format;
+mod fstrings;
 mod hooks;
 mod packages;
 mod stdlib;

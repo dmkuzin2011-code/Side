@@ -498,7 +498,7 @@ See [examples/process-limit.side](examples/process-limit.side) for a script that
 #include super::math          // loads .venv/math.side next to the script
 ```
 
-Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`, `side`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, `side::task`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
+Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`, `side`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, `side::task`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory). Packages can contain several files: `#include super::rose` loads the package entry point, `#include super::rose::routes` loads `routes.side` from inside the installed `rose` package directory (`.venv/rose/`), and inside a package module `#include super::util` checks a sibling file next to the current module first.
 
 ### Packages
 

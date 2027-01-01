@@ -165,18 +165,26 @@ fn expand_source(
         let target = rest.trim();
 
         if let Some(module) = target.strip_prefix("super::") {
-            let name = module.split("::").next().unwrap_or("").trim();
-            if name.is_empty() {
+            let segments: Vec<&str> = module.split("::").map(str::trim).collect();
+            if segments.is_empty() || segments.iter().any(|segment| segment.is_empty()) {
                 return Err(ParseError {
                     line: line_no,
                     message: "expected module name after `#include super::`".into(),
                 });
             }
-            if visited.insert(name.to_string()) {
-                let path = resolve_module(name, base_dir);
+            let module_name = segments.join("::");
+            let path = resolve_module(&segments, base_dir, file);
+            let key = fs::canonicalize(&path)
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .into_owned();
+            if visited.insert(key) {
                 let text = fs::read_to_string(&path).map_err(|e| ParseError {
                     line: line_no,
-                    message: format!("cannot read module `{name}` from {}: {e}", path.display()),
+                    message: format!(
+                        "cannot read module `{module_name}` from {}: {e}",
+                        path.display()
+                    ),
                 })?;
                 let module_file = path.to_string_lossy().into_owned();
                 let mut module_own = LineBuilder::default();
@@ -220,7 +228,26 @@ fn expand_source(
 /// Looks for a module in `.venv` next to the script, then in `.venv` of the
 /// current directory. A module is `<name>.side`, a package directory with
 /// `<name>/<name>.side`, or a package directory with `<name>/mod.side`.
-fn resolve_module(name: &str, base_dir: Option<&Path>) -> PathBuf {
+/// `super::package::submodule` loads `<package>/<submodule>.side` (or the same
+/// directory forms) from an installed package; inside a package file
+/// `super::submodule` first checks siblings of the current file.
+fn resolve_module(segments: &[&str], base_dir: Option<&Path>, current_file: Option<&str>) -> PathBuf {
+    if segments.len() == 1 {
+        let name = segments[0];
+        if let Some(file) = current_file
+            && let Some(dir) = Path::new(file).parent()
+        {
+            let candidates = [
+                dir.join(format!("{name}.side")),
+                dir.join(name).join(format!("{name}.side")),
+                dir.join(name).join("mod.side"),
+            ];
+            if let Some(found) = candidates.into_iter().find(|candidate| candidate.exists()) {
+                return found;
+            }
+        }
+    }
+
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(base) = base_dir {
         roots.push(base.join(".venv"));
@@ -228,14 +255,39 @@ fn resolve_module(name: &str, base_dir: Option<&Path>) -> PathBuf {
     roots.push(PathBuf::from(".venv"));
 
     for root in &roots {
-        let candidates = [
-            root.join(format!("{name}.side")),
-            root.join(name).join(format!("{name}.side")),
-            root.join(name).join("mod.side"),
-        ];
-        if let Some(found) = candidates.into_iter().find(|candidate| candidate.exists()) {
-            return found;
+        if segments.len() == 1 {
+            let name = segments[0];
+            let candidates = [
+                root.join(format!("{name}.side")),
+                root.join(name).join(format!("{name}.side")),
+                root.join(name).join("mod.side"),
+            ];
+            if let Some(found) = candidates.into_iter().find(|candidate| candidate.exists()) {
+                return found;
+            }
+        } else {
+            let package = root.join(segments[0]);
+            let relative: PathBuf = segments[1..].iter().collect();
+            let last = segments[segments.len() - 1];
+            let candidates = [
+                package.join(format!("{}.side", relative.display())),
+                package.join(&relative).join(format!("{last}.side")),
+                package.join(&relative).join("mod.side"),
+            ];
+            if let Some(found) = candidates.into_iter().find(|candidate| candidate.exists()) {
+                return found;
+            }
         }
     }
-    PathBuf::from(".venv").join(format!("{name}.side"))
+
+    let fallback = PathBuf::from(".venv");
+    if segments.len() == 1 {
+        fallback.join(format!("{}.side", segments[0]))
+    } else {
+        let mut path = fallback.join(segments[0]);
+        for segment in &segments[1..] {
+            path = path.join(segment);
+        }
+        path.with_extension("side")
+    }
 }

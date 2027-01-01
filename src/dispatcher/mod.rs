@@ -93,11 +93,15 @@ fn print_help() {
         "check a script or task without running it",
     ]);
     table.add_row_cells([
-        "pkg add <name> <source>",
-        "install a module into .venv (git url or path)",
+        "pkg add <name> <source> [...]",
+        "install modules, native libs or extensions into .venv",
+    ]);
+    table.add_row_cells([
+        "pkg install [names...]",
+        "install [dependencies] from side.toml",
     ]);
     table.add_row_cells(["pkg list", "show installed packages"]);
-    table.add_row_cells(["pkg remove <name>", "remove a package"]);
+    table.add_row_cells(["pkg remove <name>...", "remove packages"]);
     table.add_row_cells([
         "up [names...]",
         "start and supervise processes from scripts/processes.toml",

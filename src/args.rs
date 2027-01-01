@@ -118,12 +118,14 @@ pub enum PluginAction {
 
 #[derive(Subcommand, Debug)]
 pub enum PkgAction {
-    /// Install a module: side pkg add <name> <git-url | path>
-    Add { name: String, source: String },
+    /// Install one or more modules: side pkg add <name> <source> ... or name=source ...
+    Add { packages: Vec<String> },
+    /// Install dependencies from [dependencies] in side.toml (all, or the named ones)
+    Install { names: Vec<String> },
     /// Show installed packages
     List,
-    /// Remove a package: side pkg remove <name>
-    Remove { name: String },
+    /// Remove one or more packages: side pkg remove <name> ...
+    Remove { names: Vec<String> },
 }
 
 #[derive(Subcommand, Debug)]

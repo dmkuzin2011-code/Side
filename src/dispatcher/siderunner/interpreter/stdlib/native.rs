@@ -319,6 +319,24 @@ fn library_extension() -> &'static str {
     }
 }
 
+fn platform_dir_name() -> String {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        std::env::consts::ARCH
+    };
+    format!("{os}-{arch}")
+}
+
 fn library_candidates(spec: &str) -> Vec<String> {
     let has_extension = spec.ends_with(".dll") || spec.ends_with(".so") || spec.ends_with(".dylib");
     let has_separator = spec.contains('/') || spec.contains('\\');
@@ -347,8 +365,11 @@ fn library_candidates(spec: &str) -> Vec<String> {
         dirs.push(dir.join("bin"));
         dirs.push(dir.join("lib"));
     }
+    let platform = platform_dir_name();
     dirs.push(PathBuf::from(".venv"));
     dirs.push(PathBuf::from(".venv").join("lib"));
+    dirs.push(PathBuf::from(".venv").join("lib").join(&platform));
+    dirs.push(PathBuf::from(".venv").join(&platform));
     if let Ok(entries) = std::fs::read_dir(".venv") {
         let mut subdirs: Vec<PathBuf> = entries
             .flatten()
@@ -359,6 +380,8 @@ fn library_candidates(spec: &str) -> Vec<String> {
         for dir in subdirs {
             dirs.push(dir.clone());
             dirs.push(dir.join("lib"));
+            dirs.push(dir.join("lib").join(&platform));
+            dirs.push(dir.join(&platform));
         }
     }
     for dir in dirs {

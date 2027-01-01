@@ -1,0 +1,161 @@
+// fetch.side — download files and folders from URLs, GitHub and GitLab without git.
+//
+//   #include super::fetch
+//   fetch_url("https://example.com/file.txt", "downloads/file.txt");
+//   fetch_github_file("owner", "repo", "src/main.side", "vendor/main.side");
+//   fetch_github_tree("owner", "repo", "packages/json", "vendor", "main");
+//   fetch_gitlab_tree("group/repo", "libs", "vendor");
+
+// Downloads one URL into dest (creates parent folders) using curl.
+fn fetch_url [url; dest] {
+    set code = spawn("curl", Vec["-fsSL", "--retry", "2", "--create-dirs", "-o", $dest, $url]).wait();
+    if [ $code != 0 ] {
+        return Err("download failed: " + $url + " (curl exit code " + str($code) + ")");
+    }
+    return Ok($dest);
+}
+
+// Returns the body of a text URL as a string.
+fn fetch_text [url] {
+    set body = $(curl -fsSL --retry 2 $url);
+    if [ $status != 0 ] {
+        return Err("request failed: " + $url + " (curl exit code " + str($status) + ")");
+    }
+    return Ok(str($body));
+}
+
+fn json_string [chunk; field] {
+    set pattern = "\"" + $field + "\": \"[^\"]*\"";
+    set found = regex_find($pattern, $chunk);
+    if [ $found.is_none() ] {
+        return "";
+    }
+    set raw = $found.unwrap();
+    set value = regex_replace("^\"" + $field + "\": \"", $raw, "");
+    return regex_replace("\"$", $value, "");
+}
+
+// Downloads a single file from a GitHub repository (ref defaults to HEAD).
+fn fetch_github_file [owner; repo; path; dest; ref: ""] {
+    set branch = $ref;
+    if [ $branch == "" ] {
+        set branch = "HEAD";
+    }
+    set url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}";
+    return fetch_url($url, $dest);
+}
+
+// Recursively downloads a GitHub folder (or the whole repository when path is
+// empty) into dest, keeping repository-relative paths.
+fn fetch_github_tree [owner; repo; path; dest; ref: ""] {
+    set api = f"https://api.github.com/repos/{owner}/{repo}/contents";
+    if [ $path != "" ] {
+        set api = $api + "/" + $path;
+    }
+    if [ $ref != "" ] {
+        set api = $api + "?ref=" + $ref;
+    }
+    set response = fetch_text($api);
+    if [ response.is_err() ] {
+        return $response;
+    }
+    set body = response.unwrap();
+    set chunks = $body.split("},");
+    for [ set chunk in $chunks ] {
+        set kind = json_string($chunk, "type");
+        set entry_path = json_string($chunk, "path");
+        if [ $kind == "file" ] {
+            set url = json_string($chunk, "download_url");
+            if [ $url == "" ] {
+                set branch = $ref;
+                if [ $branch == "" ] {
+                    set branch = "HEAD";
+                }
+                set url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{entry_path}";
+            }
+            set downloaded = fetch_url($url, $dest + "/" + $entry_path);
+            if [ downloaded.is_err() ] {
+                return $downloaded;
+            }
+        } elif [ $kind == "dir" ] {
+            set nested = fetch_github_tree($owner, $repo, $entry_path, $dest, $ref);
+            if [ nested.is_err() ] {
+                return $nested;
+            }
+        }
+    }
+    return Ok($dest);
+}
+
+// Downloads a single file from a GitLab project (`group/repo`).
+fn fetch_gitlab_file [project; path; dest; ref: ""] {
+    set branch = $ref;
+    if [ $branch == "" ] {
+        set branch = "HEAD";
+    }
+    set url = f"https://gitlab.com/{project}/-/raw/{branch}/{path}";
+    return fetch_url($url, $dest);
+}
+
+fn gitlab_default_branch [encoded; project] {
+    set info = fetch_text(f"https://gitlab.com/api/v4/projects/{encoded}");
+    if [ info.is_err() ] {
+        return "main";
+    }
+    set body = info.unwrap();
+    set found = regex_find("\"default_branch\": \"[^\"]*\"", $body);
+    if [ found.is_none() ] {
+        return "main";
+    }
+    set raw = found.unwrap();
+    set branch = regex_replace("^\"default_branch\": \"", $raw, "");
+    set branch = regex_replace("\"$", $branch, "");
+    if [ $branch == "" ] {
+        return "main";
+    }
+    return $branch;
+}
+
+// Recursively downloads a GitLab folder (or the whole project when path is
+// empty) into dest, keeping repository-relative paths.
+fn fetch_gitlab_tree [project; path; dest; ref: ""] {
+    set encoded = $project.replace("/", "%2F");
+    set branch = $ref;
+    if [ $branch == "" ] {
+        set branch = gitlab_default_branch($encoded, $project);
+    }
+    set page = 1;
+    while [ true ] {
+        set api = f"https://gitlab.com/api/v4/projects/{encoded}/repository/tree?ref={branch}&per_page=100&recursive=true&page={page}";
+        if [ $path != "" ] {
+            set api = $api + "&path=" + $path;
+        }
+        set response = fetch_text($api);
+        if [ response.is_err() ] {
+            return $response;
+        }
+        set body = response.unwrap();
+        set chunks = $body.split("},");
+        set entries = 0;
+        for [ set chunk in $chunks ] {
+            set entry_path = json_string($chunk, "path");
+            if [ $entry_path == "" ] {
+                continue;
+            }
+            set entries = $entries + 1;
+            set kind = json_string($chunk, "type");
+            if [ $kind == "blob" ] {
+                set url = f"https://gitlab.com/{project}/-/raw/{branch}/{entry_path}";
+                set downloaded = fetch_url($url, $dest + "/" + $entry_path);
+                if [ downloaded.is_err() ] {
+                    return $downloaded;
+                }
+            }
+        }
+        if [ $entries < 100 ] {
+            break;
+        }
+        set page = $page + 1;
+    }
+    return Ok($dest);
+}

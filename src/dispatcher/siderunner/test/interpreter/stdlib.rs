@@ -13,9 +13,9 @@ fn std_includes_are_validated() {
 }
 
 #[test]
-fn comment_starting_with_include_word_is_kept() {
-    let expanded = expand_includes("#includes are comments\n#included too\nset x = 1;\n", None).unwrap();
-    assert!(expanded.source.contains("#includes are comments"));
+fn lines_starting_with_include_prefix_are_not_directives() {
+    let expanded = expand_includes("#includes\n#included too\nset x = 1;\n", None).unwrap();
+    assert!(expanded.source.contains("#includes\n"));
     assert!(expanded.source.contains("#included too"));
     assert!(expanded.source.contains("set x = 1;"));
 }

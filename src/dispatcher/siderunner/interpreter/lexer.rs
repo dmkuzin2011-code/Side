@@ -97,15 +97,6 @@ pub fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
                 tokens.push(token);
                 continue;
             }
-            '#' => {
-                while let Some(&ch) = chars.peek() {
-                    if ch == '\n' {
-                        break;
-                    }
-                    chars.next();
-                }
-                continue;
-            }
             '/' if chars.clone().nth(1) == Some('/') => {
                 while let Some(&ch) = chars.peek() {
                     if ch == '\n' {

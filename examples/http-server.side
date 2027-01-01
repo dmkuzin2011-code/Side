@@ -1,6 +1,6 @@
-# http-server.side — a minimal HTTP server written in Side (std::net + std::http).
-# Run:   side run examples/http-server.side
-# Check: side run examples/http-client.side -- http://127.0.0.1:8080/hello
+// http-server.side — a minimal HTTP server written in Side (std::net + std::http).
+// Run:   side run examples/http-server.side
+// Check: side run examples/http-client.side -- http://127.0.0.1:8080/hello
 #include std::net
 #include std::http
 

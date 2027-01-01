@@ -156,10 +156,6 @@ fn tokenize_line(line: &str) -> (Vec<Tok>, bool) {
             i += 1;
             continue;
         }
-        if c == '#' {
-            toks.push(Tok::Comment(chars[i..].iter().collect()));
-            break;
-        }
         if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
             toks.push(Tok::Comment(chars[i..].iter().collect()));
             break;

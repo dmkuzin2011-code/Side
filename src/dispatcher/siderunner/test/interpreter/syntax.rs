@@ -54,8 +54,8 @@ fn lex_splits_braces_and_brackets() {
     assert!(matches!(kinds[6], TokenKind::LBrace));
     assert!(matches!(kinds[8], TokenKind::RBrace));
     assert_eq!(words("cargo build --jobs=4")[2].plain(), Some("--jobs=4"));
-    assert!(words("echo hi # trailing").len() == 2);
-    assert!(words("   # only a comment\n\n").is_empty());
+    assert_eq!(words("echo hi # trailing").len(), 4);
+    assert_eq!(words("# not a comment")[0].plain(), Some("#"));
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn lex_keeps_line_numbers_after_block_comment() {
 }
 
 #[test]
-fn slash_comments_run_like_hash_comments() {
+fn slash_comments_are_ignored() {
     let calls = run_program(
         "// line comment\nset x = 1; // trailing\n/* block\n   comment */\nset y = 2;\necho $x $y\n",
     )

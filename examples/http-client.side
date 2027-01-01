@@ -1,5 +1,5 @@
-# http-client.side — sends an HTTP request and prints the response.
-# Run: side run examples/http-client.side -- http://127.0.0.1:8080/hello
+// http-client.side — sends an HTTP request and prints the response.
+// Run: side run examples/http-client.side -- http://127.0.0.1:8080/hello
 #include std::http
 
 set url = "http://127.0.0.1:8080/hello";

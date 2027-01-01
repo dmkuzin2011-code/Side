@@ -252,7 +252,7 @@ if [ tasks.contains("build") ] {
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
 - Conversions: `int(x)`, `float(x)`, `str(x)`, `bool(x)`, `typeof(x)`, `len(x)`.
 - Fixed-width types (explicit, used at FFI boundaries): `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`, `float32`.
-- Comments: `# ...` and `// ...` run to the end of the line, `/* ... */` is a block comment. A line that starts with `#include` (followed by a space) is a module import, not a comment.
+- Comments: `// ...` runs to the end of the line and `/* ... */` is a block comment. `#` is not a comment; a line that starts with `#include` (followed by a space) is a module import.
 
 ### F-strings
 
@@ -262,8 +262,8 @@ Python-style f-strings interpolate expressions written in `{ }` inside `f"…"` 
 set name = "Side";
 set n = 3;
 set s = f"Hello, {name}! {n + 1} * 2 = {(n + 1) * 2}";
-print($s);                    # Hello, Side! 4 * 2 = 8
-print(f"braces {{}} and {name.upper()}");   # braces {} and SIDE
+print($s);                    // Hello, Side! 4 * 2 = 8
+print(f"braces {{}} and {name.upper()}");   // braces {} and SIDE
 ```
 
 An f-string is its own type — `typeof($s)` reports `fstring` — that inherits all string behaviour: it works with `len`, indexing, iteration, `+`, comparisons, every string method (`upper`, `split`, `starts_with`, …), `print`, file/network writes and anywhere a string argument is expected. `str($s)` converts it to a plain `string`.
@@ -271,9 +271,9 @@ An f-string is its own type — `typeof($s)` reports `fstring` — that inherits
 Strings and f-strings also have a `format` method with positional placeholders: `{}` takes the next argument and `{0}` an explicit index; `{{`/`}}` are literal braces. Calling `.format()` with no arguments on an f-string returns it as a plain `string`:
 
 ```side
-print("{} + {} = {}".format(1, 2, 3));   # 1 + 2 = 3
-print("{1} {0}".format("a", "b"));        # b a
-print(typeof(f"hi {1}".format()));        # string
+print("{} + {} = {}".format(1, 2, 3));   // 1 + 2 = 3
+print("{1} {0}".format("a", "b"));        // b a
+print(typeof(f"hi {1}".format()));        // string
 ```
 
 ### Fixed-width numbers
@@ -281,11 +281,11 @@ print(typeof(f"hi {1}".format()));        # string
 `int8(x)`, `uint8(x)`, `int32(x)`, `float32(x)` … convert a value to the explicit type; integers wrap to two's complement of their width and `typeof` reports the type name:
 
 ```side
-set small = int8(200);          # -56
-set byte = uint8(300);          # 44
-set flags = $byte + 10;         # same kind stays uint8 (wraps)
-set wide = int8(100) + int16(100);   # promotes to int16: 200
-set mixed = int8(5) + 10;       # mixed with plain int → int64: 15
+set small = int8(200);          // -56
+set byte = uint8(300);          // 44
+set flags = $byte + 10;         // same kind stays uint8 (wraps)
+set wide = int8(100) + int16(100);   // promotes to int16: 200
+set mixed = int8(5) + 10;       // mixed with plain int → int64: 15
 ```
 
 Arithmetic promotes to the wider kind; equal widths keep their kind (signed + unsigned of the same width widen to the next signed kind). `int(x)` turns any typed integer back into a plain `int`. Plain `int`/`float` stay the default — existing scripts are unaffected.
@@ -307,9 +307,9 @@ if [ $total == 3 ] {
     print "other";
 }
 
-for [ set i in 5 ] { print $i; }              # 0 1 2 3 4
-for [ set i in 2 .. 5 ] { print $i; }         # 2 3 4
-for [ set item in $vec ] { print $item; }     # elements of an array/vec/dict (keys)/string (chars)
+for [ set i in 5 ] { print $i; }              // 0 1 2 3 4
+for [ set i in 2 .. 5 ] { print $i; }         // 2 3 4
+for [ set item in $vec ] { print $item; }     // elements of an array/vec/dict (keys)/string (chars)
 ```
 
 `else if` is a synonym for `elif`. `break` leaves the nearest loop, `continue` jumps to its next iteration, `exit` stops the script.
@@ -327,12 +327,12 @@ switch [ $status ] {
 ### Collections
 
 ```side
-set fixed = [0; 500];             # fixed-size array of 500 zeros
-set literal = [0, 1, 2, 3];       # array literal
-set items = Vec[];                # dynamic vec
+set fixed = [0; 500];             // fixed-size array of 500 zeros
+set literal = [0, 1, 2, 3];       // array literal
+set items = Vec[];                // dynamic vec
 items.append(1); items.append(2);
-items.insert(0, 0);               # also pop, remove, index, extend, clear, reverse, copy
-set d = ("a": 1, "b": 2);         # dict literal; `set d = ();` is an empty dict
+items.insert(0, 0);               // also pop, remove, index, extend, clear, reverse, copy
+set d = ("a": 1, "b": 2);         // dict literal; `set d = ();` is an empty dict
 set d["c"] = 3;
 print($fixed[0], $d["a"], $items[-1]);
 ```
@@ -342,14 +342,14 @@ Python-style methods: vecs — `append`, `extend`, `insert`, `pop`, `remove`, `i
 ### Functions
 
 ```side
-fn add [a:0; b:0;] { return $a + $b; }      # defaults; `fn add [a; b]` has no defaults
+fn add [a:0; b:0;] { return $a + $b; }      // defaults; `fn add [a; b]` has no defaults
 fn safe_div [a; b] -> Result<> {
     if [ $b == 0 ] { return Err("division by zero"); }
     return Ok($a / $b);
 }
 
 set r = safe_div(10, 2);
-if [ r.is_ok() ] { print r.unwrap(); }       # 5
+if [ r.is_ok() ] { print r.unwrap(); }       // 5
 ```
 
 Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
@@ -368,9 +368,9 @@ struct Point {
 
 set p = Point(1, 2);
 set origin = Point();
-print($p.x, $p.y);          # 1 2
-print(typeof($p));          # Point
-print($p);                  # Point { x: 1, y: 2 }
+print($p.x, $p.y);          // 1 2
+print(typeof($p));          // Point
+print($p);                  // Point { x: 1, y: 2 }
 ```
 
 Methods are functions named `Struct::method` whose first parameter is `self`; `self` is bound to the instance, so fields are read as `self.x` and mutated with `set self.x = …`. Both `p.move(3, 4)` and the explicit `Point::move($p, 3, 4)` call the same method:
@@ -388,9 +388,9 @@ fn Point::describe [self] {
 
 set p = Point(1, 2);
 p.move(3, 4);
-print(p.describe());        # Point(4, 6)
+print(p.describe());        // Point(4, 6)
 Point::move($p, 1, 1);
-print($p.describe());       # Point(5, 7)
+print($p.describe());       // Point(5, 7)
 ```
 
 Structs are **reference values**: assigning a struct to another variable, passing it to a function, or putting it into a `vec`/`dict` shares the same instance, so mutations are visible through every reference. `==` compares the type name and all fields; `str($p)` produces `Point { x: …, y: … }`. Field access and assignment work on variables, nested fields (`line.end.x`) and collection elements (`set items[0].y = 1`); reading or writing an unknown field is a runtime error. Default field expressions are evaluated for each new instance, so `set items = Vec[]` gives every instance its own vec.
@@ -495,7 +495,7 @@ See [examples/process-limit.side](examples/process-limit.side) for a script that
 #include std::vector
 #include std::io::{File, Path}
 #include std::exception::{Result, Option}
-#include super::math          # loads .venv/math.side next to the script
+#include super::math          // loads .venv/math.side next to the script
 ```
 
 Standard modules (`vector`, `string`, `io`, `exception`, `math`, `native`, `net`, `http`, `async`, `process`, `regex`, `env`, `side`) are built into the interpreter and validated at parse time; their functions (`Vec`, `Ok`, `Err`, `Some`, `File`, `net::listen`, `http::response`, `native::load`, `side::task`, …) are always available. User modules are plain `.side` files loaded from the `.venv` folder next to the script (or next to the current directory).
@@ -556,8 +556,8 @@ If the installed package has no module entry, native library or archive content,
 ### Files
 
 ```side
-set f = File("file.txt");            # read/write, created on first write; modes: "r", "w", "a", "rw"
-f.write("Hello World", "UTF-8");     # encoding is optional (UTF-8 only)
+set f = File("file.txt");            // read/write, created on first write; modes: "r", "w", "a", "rw"
+f.write("Hello World", "UTF-8");     // encoding is optional (UTF-8 only)
 f.close();
 
 set g = File("file.txt", "r");
@@ -609,10 +609,10 @@ fn worker [ch] {
     }
 }
 
-set ch = channel();          # unbuffered: send waits for a receiver
+set ch = channel();          // unbuffered: send waits for a receiver
 go worker($ch);
 ch.send("ping");
-print(ch.receive().unwrap()); # pong: ping
+print(ch.receive().unwrap()); // pong: ping
 ```
 
 Channels are created with `channel([capacity])` (`channel()` is unbuffered, `channel(4)` buffers four values) and have:
@@ -655,7 +655,7 @@ go bump($counter, $lock, 500, $done);
 go bump($counter, $lock, 500, $done);
 done.receive();
 done.receive();
-print(counter.value); # 1000
+print(counter.value); // 1000
 ```
 
 Every worker has its own `variables` and stack; it can use builtins, structs, functions, commands and `print`. The script waits for all spawned workers before exiting, and an uncaught error in a worker fails the script with the worker name and its trace. `go` followed by anything other than `name(...)` (for example `go build`) is still a normal command.
@@ -737,9 +737,9 @@ See [examples/http-server.side](examples/http-server.side) and [examples/http-cl
 
 set lib = native::load("./math.dll");
 if [ lib.has("add") ] {
-    set sum = lib.call("add", 2, 3);            # int args -> int
-    set half = lib.call_float("half", 8.0);     # float args -> float
-    set text = lib.call_text("greet", "hi");    # C strings -> C string
+    set sum = lib.call("add", 2, 3);            // int args -> int
+    set half = lib.call_float("half", 8.0);     // float args -> float
+    set text = lib.call_text("greet", "hi");    // C strings -> C string
     print($sum, $half, $text);
 }
 lib.close();
@@ -750,9 +750,9 @@ lib.close();
 Typed calls match the C return width exactly and return the matching fixed-width value: `lib.call_i8`, `call_i16`, `call_i32`, `call_i64`, `call_u8`, `call_u16`, `call_u32`, `call_u64`, `call_f32` (C `float`), `call_bool` (C `_Bool`) and `call_void`:
 
 ```side
-set sum = lib.call_i32("add32", 2, 3);     # int32, 5
-set byte = lib.call_u8("sub_u8", 1, 2);    # uint8, 255
-set half = lib.call_f32("half32", 8.0);    # float32, 4.0
+set sum = lib.call_i32("add32", 2, 3);     // int32, 5
+set byte = lib.call_u8("sub_u8", 1, 2);    // uint8, 255
+set half = lib.call_f32("half32", 8.0);    // float32, 4.0
 lib.call_void("reset", 0);
 ```
 
@@ -785,11 +785,11 @@ print($sum, $h, mathlib::greet("Side"));
 
 ```side
 set buf = Buffer.alloc(16);
-buf.write_str(0, "hello");            # UTF-8 plus a trailing NUL when there is room
-print(buf.read_str(0), buf.size());   # hello 16
+buf.write_str(0, "hello");            // UTF-8 plus a trailing NUL when there is room
+print(buf.read_str(0), buf.size());   // hello 16
 
-set raw = Buffer.from([1, 2, 3, 4]);  # or Buffer.from("abc")
-print(raw.read_u8(2));                # 3
+set raw = Buffer.from([1, 2, 3, 4]);  // or Buffer.from("abc")
+print(raw.read_u8(2));                // 3
 raw.free();
 ```
 

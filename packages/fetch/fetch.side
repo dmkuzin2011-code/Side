@@ -1,6 +1,6 @@
 // fetch.side — download files and folders from URLs, GitHub and GitLab without git.
 //
-//   #include super::fetch
+//   //include super::fetch
 //   fetch_url("https://example.com/file.txt", "downloads/file.txt");
 //   fetch_github_file("owner", "repo", "src/main.side", "vendor/main.side");
 //   fetch_github_tree("owner", "repo", "packages/json", "vendor", "main");

@@ -226,9 +226,9 @@ pub fn create(name: &str) -> Result<Plugin, String> {
 
     let prefix = identifier(name);
     let template = format!(
-        r#"# {name} plugin: functions and hooks are loaded automatically by side
-# Hooks: hook_before_run(ctx), hook_after_run(ctx), hook_on_error(ctx)
-# ctx keys: event, command, target, args, project, status, error
+        r#"// {name} plugin: functions and hooks are loaded automatically by side
+// Hooks: hook_before_run(ctx), hook_after_run(ctx), hook_on_error(ctx)
+// ctx keys: event, command, target, args, project, status, error
 
 fn {prefix}_hello [who] {{
     return "hello from {name}, " + $who;

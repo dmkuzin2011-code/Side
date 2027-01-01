@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use libloading::Library;
 
@@ -775,12 +775,12 @@ pub fn call_extern(
         ExternType::Str => {
             let value: i64 = call_dispatch!(raw, slots, all_int, i64);
             if value == 0 {
-                return Ok(Value::Str(Rc::from("")));
+                return Ok(Value::Str(Arc::from("")));
             }
             let text = unsafe { CStr::from_ptr(value as *const c_char) }
                 .to_string_lossy()
                 .into_owned();
-            Ok(Value::Str(Rc::from(text)))
+            Ok(Value::Str(Arc::from(text)))
         }
         ExternType::Ptr => {
             let value: i64 = call_dispatch!(raw, slots, all_int, i64);

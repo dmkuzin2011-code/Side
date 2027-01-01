@@ -1,5 +1,5 @@
 use super::super::stdlib::{http, native, net};
-use super::super::value::{ChannelHandle, IntKind};
+use super::super::value::{ChannelHandle, IntKind, LockShared};
 use super::*;
 use crate::config::{AppConfig, ScriptEntry};
 use crate::dispatcher::siderunner::etc;
@@ -118,7 +118,7 @@ impl Interpreter<'_> {
                     Value::Str(text) | Value::FString(text) => text.trim().parse::<i64>().ok(),
                     _ => None,
                 };
-                Ok(Value::Option(Rc::new(value.map(Value::Int))))
+                Ok(Value::Option(Arc::new(value.map(Value::Int))))
             }
             "try_float" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -131,7 +131,7 @@ impl Interpreter<'_> {
                     Value::Str(text) | Value::FString(text) => text.trim().parse::<f64>().ok(),
                     _ => None,
                 };
-                Ok(Value::Option(Rc::new(value.map(Value::Float))))
+                Ok(Value::Option(Arc::new(value.map(Value::Float))))
             }
             "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -162,15 +162,15 @@ impl Interpreter<'_> {
             }
             "Ok" => {
                 check_arity(name, &args, 1, 1, line)?;
-                Ok(Value::Result(Rc::new(StdResult::Ok(args[0].clone()))))
+                Ok(Value::Result(Arc::new(StdResult::Ok(args[0].clone()))))
             }
             "Err" => {
                 check_arity(name, &args, 1, 1, line)?;
-                Ok(Value::Result(Rc::new(StdResult::Err(args[0].clone()))))
+                Ok(Value::Result(Arc::new(StdResult::Err(args[0].clone()))))
             }
             "Some" => {
                 check_arity(name, &args, 1, 1, line)?;
-                Ok(Value::Option(Rc::new(Some(args[0].clone()))))
+                Ok(Value::Option(Arc::new(Some(args[0].clone()))))
             }
             "exists" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -211,12 +211,12 @@ impl Interpreter<'_> {
                         ));
                     }
                 };
-                Ok(Value::File(Rc::new(RefCell::new(FileHandle {
+                Ok(Value::File(Shared::new(FileHandle {
                     path: PathBuf::from(&**path),
                     mode,
                     closed: false,
                     started: false,
-                }))))
+                })))
             }
             "env" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -226,7 +226,7 @@ impl Interpreter<'_> {
                         format!("env expects a variable name, got {}", args[0].type_name()),
                     ));
                 };
-                Ok(Value::Option(Rc::new(
+                Ok(Value::Option(Arc::new(
                     std::env::var(&**key).ok().map(|value| Value::Str(value.into())),
                 )))
             }
@@ -266,7 +266,11 @@ impl Interpreter<'_> {
                         ));
                     }
                 };
-                Ok(Value::Channel(Rc::new(ChannelHandle::new(capacity))))
+                Ok(Value::Channel(Arc::new(ChannelHandle::new(capacity))))
+            }
+            "mutex" => {
+                check_arity(name, &args, 0, 0, line)?;
+                Ok(Value::Mutex(Arc::new(LockShared::new())))
             }
             "spawn" => {
                 check_arity(name, &args, 1, 2, line)?;
@@ -306,7 +310,7 @@ impl Interpreter<'_> {
                 let child = command.spawn().map_err(|e| {
                     RuntimeError::new(line, format!("failed to spawn `{program}`: {e}"))
                 })?;
-                Ok(Value::Process(Rc::new(RefCell::new(child))))
+                Ok(Value::Process(Shared::new(child)))
             }
             "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" => {
                 let expected = if name == "regex_replace" { 3 } else { 2 };
@@ -326,7 +330,7 @@ impl Interpreter<'_> {
                 })?;
                 match name {
                     "regex_match" => Ok(Value::Bool(regex.is_match(text))),
-                    "regex_find" => Ok(Value::Option(Rc::new(
+                    "regex_find" => Ok(Value::Option(Arc::new(
                         regex
                             .find(text)
                             .map(|matched| Value::Str(matched.as_str().into())),
@@ -336,7 +340,7 @@ impl Interpreter<'_> {
                             .find_iter(text)
                             .map(|matched| Value::Str(matched.as_str().into()))
                             .collect();
-                        Ok(Value::List(Rc::new(RefCell::new(found))))
+                        Ok(Value::List(Shared::new(found)))
                     }
                     _ => {
                         let Some(Value::Str(replacement) | Value::FString(replacement)) =
@@ -369,7 +373,7 @@ impl Interpreter<'_> {
                 };
                 let handle =
                     net::listen(addr).map_err(|message| RuntimeError::new(line, message))?;
-                Ok(Value::Listener(Rc::new(RefCell::new(handle))))
+                Ok(Value::Listener(Shared::new(handle)))
             }
             "net::connect" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -384,7 +388,7 @@ impl Interpreter<'_> {
                 };
                 let handle =
                     net::connect(addr).map_err(|message| RuntimeError::new(line, message))?;
-                Ok(Value::Connection(Rc::new(RefCell::new(handle))))
+                Ok(Value::Connection(Shared::new(handle)))
             }
             "native::load" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -399,7 +403,7 @@ impl Interpreter<'_> {
                 };
                 let handle =
                     native::load(path).map_err(|message| RuntimeError::new(line, message))?;
-                Ok(Value::Library(Rc::new(RefCell::new(handle))))
+                Ok(Value::Library(Shared::new(handle)))
             }
             "http::parse_request" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -420,7 +424,7 @@ impl Interpreter<'_> {
                 map.insert("version".to_string(), Value::Str(parsed.version.into()));
                 map.insert("headers".to_string(), headers_dict(parsed.headers));
                 map.insert("body".to_string(), Value::Str(parsed.body.into()));
-                Ok(Value::Dict(Rc::new(RefCell::new(map))))
+                Ok(Value::Dict(Shared::new(map)))
             }
             "http::response" => {
                 check_arity(name, &args, 2, 3, line)?;
@@ -485,9 +489,9 @@ impl Interpreter<'_> {
                     map.insert("version".to_string(), Value::Str(parsed.version.into()));
                     map.insert("headers".to_string(), headers_dict(parsed.headers));
                     map.insert("body".to_string(), Value::Str(parsed.body.into()));
-                    Value::Dict(Rc::new(RefCell::new(map)))
+                    Value::Dict(Shared::new(map))
                 });
-                Ok(Value::Option(Rc::new(value)))
+                Ok(Value::Option(Arc::new(value)))
             }
             "http::request" => {
                 check_arity(name, &args, 2, 5, line)?;
@@ -561,11 +565,11 @@ impl Interpreter<'_> {
                         map.insert("status".to_string(), Value::Int(response.status as i64));
                         map.insert("headers".to_string(), headers_dict(response.headers));
                         map.insert("body".to_string(), Value::Str(response.body.into()));
-                        StdResult::Ok(Value::Dict(Rc::new(RefCell::new(map))))
+                        StdResult::Ok(Value::Dict(Shared::new(map)))
                     }
                     Err(message) => StdResult::Err(Value::Str(message.into())),
                 };
-                Ok(Value::Result(Rc::new(result)))
+                Ok(Value::Result(Arc::new(result)))
             }
             "async::fetch" => {
                 check_arity(name, &args, 1, 1, line)?;
@@ -613,7 +617,7 @@ impl Interpreter<'_> {
                     .into_iter()
                     .map(result_value)
                     .collect();
-                Ok(Value::List(Rc::new(RefCell::new(results))))
+                Ok(Value::List(Shared::new(results)))
             }
             "side::tasks" => {
                 check_arity(name, &args, 0, 0, line)?;
@@ -630,7 +634,7 @@ impl Interpreter<'_> {
                     Value::Str(AppConfig::scripts_dir().display().to_string().into()),
                 );
                 map.insert("tasks".to_string(), tasks_dict(line)?);
-                Ok(Value::Dict(Rc::new(RefCell::new(map))))
+                Ok(Value::Dict(Shared::new(map)))
             }
             "side::task" => {
                 check_arity(name, &args, 1, 2, line)?;
@@ -688,7 +692,7 @@ fn headers_dict(headers: Vec<(String, String)>) -> Value {
         .into_iter()
         .map(|(name, value)| (name, Value::Str(value.into())))
         .collect();
-    Value::Dict(Rc::new(RefCell::new(map)))
+    Value::Dict(Shared::new(map))
 }
 
 pub(super) fn int_kind_by_name(name: &str) -> Option<IntKind> {
@@ -748,7 +752,7 @@ fn tasks_dict(line: usize) -> Result<Value, RuntimeError> {
         .iter()
         .map(|(name, entry)| (name.clone(), task_dict(entry)))
         .collect();
-    Ok(Value::Dict(Rc::new(RefCell::new(map))))
+    Ok(Value::Dict(Shared::new(map)))
 }
 
 fn task_dict(entry: &ScriptEntry) -> Value {
@@ -766,10 +770,10 @@ fn task_dict(entry: &ScriptEntry) -> Value {
         let items: Vec<Value> = args.iter().map(|arg| Value::Str(arg.clone().into())).collect();
         map.insert(
             "args".to_string(),
-            Value::List(Rc::new(RefCell::new(items))),
+            Value::List(Shared::new(items)),
         );
     }
-    Value::Dict(Rc::new(RefCell::new(map)))
+    Value::Dict(Shared::new(map))
 }
 
 /// `None` (an empty Option) and `null` both mean "argument omitted"

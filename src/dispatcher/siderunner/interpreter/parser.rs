@@ -430,6 +430,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("set") => Some("set"),
             Some("fn") => Some("fn"),
             Some("struct") => Some("struct"),
+            Some("go") if self.looks_like_go_call() => Some("go"),
             Some("extern") => Some("extern"),
             Some("try") => Some("try"),
             Some("return") => Some("return"),
@@ -473,6 +474,10 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("struct") => {
                 self.advance();
                 self.parse_struct(line)
+            }
+            Some("go") => {
+                self.advance();
+                self.parse_go(line)
             }
             Some("extern") => {
                 self.advance();
@@ -632,6 +637,35 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             target,
             value,
         })
+    }
+
+    fn looks_like_go_call(&self) -> bool {
+        if self.peek_keyword() != Some("go") {
+            return false;
+        }
+        let Some(next) = self.peek_at(1) else {
+            return false;
+        };
+        let TokenKind::Word(word) = &next.kind else {
+            return false;
+        };
+        let valid = word
+            .plain()
+            .is_some_and(|text| is_ident(text) || is_namespaced(text))
+            || word.var_name().is_some_and(is_ident);
+        valid && matches!(self.peek_at(2).map(|t| &t.kind), Some(TokenKind::LParen))
+    }
+
+    fn parse_go(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        let call_line = self.here();
+        let expr = self.parse_expr()?;
+        match expr {
+            Expr::Call { name, args, .. } => Ok(Stmt::Go { line, name, args }),
+            _ => Err(ParseError {
+                line: call_line,
+                message: "expected a function call after `go`".into(),
+            }),
+        }
     }
 
     fn parse_struct(&mut self, line: usize) -> Result<Stmt, ParseError> {

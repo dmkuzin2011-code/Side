@@ -111,6 +111,11 @@ impl<'a> Analyzer<'a> {
                     }
                 }
             }
+            Stmt::Go { line, args, .. } => {
+                for arg in args {
+                    self.expr(arg, ctx, *line);
+                }
+            }
             Stmt::ExprStmt { line, expr } => self.expr(expr, ctx, *line),
             Stmt::If {
                 line,
@@ -551,6 +556,7 @@ fn stmt_line(stmt: &Stmt) -> usize {
         | Stmt::Match { line, .. }
         | Stmt::Function { line, .. }
         | Stmt::Struct { line, .. }
+        | Stmt::Go { line, .. }
         | Stmt::Extern { line, .. }
         | Stmt::Try { line, .. }
         | Stmt::Return { line, .. }

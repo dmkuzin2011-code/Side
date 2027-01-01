@@ -56,6 +56,7 @@ fn is_keyword(word: &str) -> bool {
         "set"
             | "fn"
             | "struct"
+            | "go"
             | "if"
             | "elif"
             | "else"

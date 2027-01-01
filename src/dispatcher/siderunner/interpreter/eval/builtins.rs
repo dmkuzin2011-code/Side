@@ -1,5 +1,5 @@
 use super::super::stdlib::{http, native, net};
-use super::super::value::IntKind;
+use super::super::value::{ChannelHandle, IntKind};
 use super::*;
 use crate::config::{AppConfig, ScriptEntry};
 use crate::dispatcher::siderunner::etc;
@@ -242,6 +242,31 @@ impl Interpreter<'_> {
                         .unwrap_or_else(|_| default.to_string())
                         .into(),
                 ))
+            }
+            "channel" => {
+                check_arity(name, &args, 0, 1, line)?;
+                let capacity = match args.first() {
+                    None => 0usize,
+                    Some(Value::Int(value)) => {
+                        if *value < 0 {
+                            return Err(RuntimeError::new(
+                                line,
+                                "channel capacity must not be negative",
+                            ));
+                        }
+                        *value as usize
+                    }
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "channel capacity must be int, got {}",
+                                other.type_name()
+                            ),
+                        ));
+                    }
+                };
+                Ok(Value::Channel(Rc::new(ChannelHandle::new(capacity))))
             }
             "spawn" => {
                 check_arity(name, &args, 1, 2, line)?;

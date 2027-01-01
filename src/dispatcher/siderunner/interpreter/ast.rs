@@ -332,6 +332,12 @@ pub enum Stmt {
         name: Symbol,
         fields: Vec<FieldDef>,
     },
+    /// `go worker(args...)` — starts a worker thread running a function
+    Go {
+        line: usize,
+        name: Symbol,
+        args: Vec<Expr>,
+    },
     Extern {
         line: usize,
         /// Library path or bare name as written in `extern "…"`

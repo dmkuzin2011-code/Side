@@ -1,7 +1,8 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use super::stdlib::buffer::BufferHandle;
 use super::stdlib::native::LibraryHandle;
@@ -106,6 +107,7 @@ pub enum Value {
     Library(Rc<RefCell<LibraryHandle>>),
     Buffer(Rc<RefCell<BufferHandle>>),
     Struct(Rc<RefCell<StructInstance>>),
+    Channel(Rc<ChannelHandle>),
 }
 
 /// Instance of a user-defined `struct`: shared by reference, fields keep declaration order
@@ -195,6 +197,9 @@ impl PartialEq for Value {
             (Value::Connection(a), Value::Connection(b)) => Rc::ptr_eq(a, b),
             (Value::Library(a), Value::Library(b)) => Rc::ptr_eq(a, b),
             (Value::Buffer(a), Value::Buffer(b)) => Rc::ptr_eq(a, b),
+            (Value::Channel(a), Value::Channel(b)) => {
+                Rc::ptr_eq(a, b) || Arc::ptr_eq(&a.shared, &b.shared)
+            }
             (Value::Struct(a), Value::Struct(b)) => {
                 Rc::ptr_eq(a, b) || {
                     let a = a.borrow();
@@ -252,7 +257,8 @@ impl Value {
             | Value::Connection(_)
             | Value::Library(_)
             | Value::Buffer(_)
-            | Value::Struct(_) => true,
+            | Value::Struct(_)
+            | Value::Channel(_) => true,
         }
     }
 
@@ -302,6 +308,7 @@ impl Value {
                     .collect();
                 format!("{} {{ {} }}", instance.type_name, fields.join(", "))
             }
+            Value::Channel(channel) => format!("Channel({})", channel.shared.capacity()),
         }
     }
 
@@ -327,7 +334,310 @@ impl Value {
             Value::Library(_) => "library",
             Value::Buffer(_) => "buffer",
             Value::Struct(instance) => return instance.borrow().type_name.clone(),
+            Value::Channel(_) => "channel",
         }
         .to_string()
+    }
+}
+
+/// A channel shared between workers; values are snapshotted into `TransferValue`
+/// so each worker keeps its own `Rc`-based runtime
+#[derive(Debug)]
+pub struct ChannelHandle {
+    pub shared: Arc<ChannelShared>,
+}
+
+impl ChannelHandle {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            shared: Arc::new(ChannelShared::new(capacity)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ChannelState {
+    queue: VecDeque<(u64, TransferValue)>,
+    next_id: u64,
+    capacity: usize,
+    closed: bool,
+}
+
+#[derive(Debug)]
+pub struct ChannelShared {
+    state: Mutex<ChannelState>,
+    not_empty: Condvar,
+    not_full: Condvar,
+}
+
+impl ChannelShared {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(ChannelState {
+                queue: VecDeque::new(),
+                next_id: 0,
+                capacity,
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.lock().capacity
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ChannelState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn send(&self, item: TransferValue) -> Result<(), String> {
+        let mut state = self.lock();
+        loop {
+            if state.closed {
+                return Err("send on closed channel".into());
+            }
+            if state.capacity == 0 {
+                let id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1);
+                state.queue.push_back((id, item));
+                self.not_empty.notify_one();
+                while state.queue.iter().any(|(queued, _)| *queued == id) {
+                    if state.closed {
+                        if let Some(position) =
+                            state.queue.iter().position(|(queued, _)| *queued == id)
+                        {
+                            state.queue.remove(position);
+                        }
+                        return Err("send on closed channel".into());
+                    }
+                    state = self
+                        .not_full
+                        .wait(state)
+                        .unwrap_or_else(|error| error.into_inner());
+                }
+                return Ok(());
+            } else if state.queue.len() < state.capacity {
+                state.queue.push_back((0, item));
+                self.not_empty.notify_one();
+                return Ok(());
+            } else {
+                state = self
+                    .not_full
+                    .wait(state)
+                    .unwrap_or_else(|error| error.into_inner());
+            }
+        }
+    }
+
+    pub fn try_send(&self, item: TransferValue) -> Result<bool, String> {
+        let mut state = self.lock();
+        if state.closed {
+            return Err("send on closed channel".into());
+        }
+        if state.capacity == 0 || state.queue.len() >= state.capacity {
+            return Ok(false);
+        }
+        state.queue.push_back((0, item));
+        self.not_empty.notify_one();
+        Ok(true)
+    }
+
+    pub fn receive(&self) -> Option<TransferValue> {
+        let mut state = self.lock();
+        loop {
+            if let Some((_, item)) = state.queue.pop_front() {
+                self.not_full.notify_all();
+                return Some(item);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .not_empty
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    pub fn try_receive(&self) -> Option<TransferValue> {
+        let mut state = self.lock();
+        let item = state.queue.pop_front().map(|(_, item)| item);
+        if item.is_some() {
+            self.not_full.notify_all();
+        }
+        item
+    }
+
+    pub fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+        self.not_empty.notify_all();
+        self.not_full.notify_all();
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().queue.len()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+}
+
+/// Plain `Send` snapshot of a value that can cross worker boundaries
+#[derive(Debug, Clone)]
+pub enum TransferValue {
+    Int(i64),
+    Float(f64),
+    TypedInt(i128, IntKind),
+    Float32(f32),
+    Str(String),
+    FString(String),
+    Bool(bool),
+    Null,
+    Array(Vec<TransferValue>),
+    List(Vec<TransferValue>),
+    Dict(Vec<(String, TransferValue)>),
+    Result(Result<Box<TransferValue>, Box<TransferValue>>),
+    Option(Option<Box<TransferValue>>),
+    Struct {
+        type_name: String,
+        fields: Vec<(String, TransferValue)>,
+    },
+    Channel(Arc<ChannelShared>),
+}
+
+impl TransferValue {
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        Self::from_value_depth(value, 0)
+    }
+
+    fn from_value_depth(value: &Value, depth: usize) -> Result<Self, String> {
+        if depth > 64 {
+            return Err("value is cyclic or nested too deeply to send".into());
+        }
+        Ok(match value {
+            Value::Int(n) => Self::Int(*n),
+            Value::Float(f) => Self::Float(*f),
+            Value::TypedInt(n, kind) => Self::TypedInt(*n, *kind),
+            Value::Float32(f) => Self::Float32(*f),
+            Value::Str(text) => Self::Str(text.to_string()),
+            Value::FString(text) => Self::FString(text.to_string()),
+            Value::Bool(b) => Self::Bool(*b),
+            Value::Null => Self::Null,
+            Value::Array(items) | Value::List(items) => {
+                let converted: Result<Vec<_>, _> = items
+                    .borrow()
+                    .iter()
+                    .map(|item| Self::from_value_depth(item, depth + 1))
+                    .collect();
+                let converted = converted?;
+                if matches!(value, Value::Array(_)) {
+                    Self::Array(converted)
+                } else {
+                    Self::List(converted)
+                }
+            }
+            Value::Dict(map) => {
+                let converted: Result<Vec<_>, _> = map
+                    .borrow()
+                    .iter()
+                    .map(|(key, item)| {
+                        Self::from_value_depth(item, depth + 1)
+                            .map(|item| (key.clone(), item))
+                    })
+                    .collect();
+                Self::Dict(converted?)
+            }
+            Value::Result(result) => match &**result {
+                StdResult::Ok(inner) => Self::Result(Ok(Box::new(Self::from_value_depth(
+                    inner,
+                    depth + 1,
+                )?))),
+                StdResult::Err(inner) => Self::Result(Err(Box::new(Self::from_value_depth(
+                    inner,
+                    depth + 1,
+                )?))),
+            },
+            Value::Option(option) => Self::Option(match &**option {
+                Some(inner) => Some(Box::new(Self::from_value_depth(inner, depth + 1)?)),
+                None => None,
+            }),
+            Value::Struct(instance) => {
+                let instance = instance.borrow();
+                let fields: Result<Vec<_>, _> = instance
+                    .fields
+                    .iter()
+                    .map(|(name, item)| {
+                        Self::from_value_depth(item, depth + 1)
+                            .map(|item| (name.clone(), item))
+                    })
+                    .collect();
+                Self::Struct {
+                    type_name: instance.type_name.clone(),
+                    fields: fields?,
+                }
+            }
+            Value::Channel(channel) => Self::Channel(channel.shared.clone()),
+            other => {
+                return Err(format!(
+                    "cannot send {} through a channel or to a worker",
+                    other.type_name()
+                ));
+            }
+        })
+    }
+
+    pub fn into_value(self) -> Result<Value, String> {
+        Ok(match self {
+            Self::Int(n) => Value::Int(n),
+            Self::Float(f) => Value::Float(f),
+            Self::TypedInt(n, kind) => Value::TypedInt(n, kind),
+            Self::Float32(f) => Value::Float32(f),
+            Self::Str(text) => Value::Str(text.into()),
+            Self::FString(text) => Value::FString(text.into()),
+            Self::Bool(b) => Value::Bool(b),
+            Self::Null => Value::Null,
+            Self::Array(items) => Value::Array(Rc::new(RefCell::new(
+                items
+                    .into_iter()
+                    .map(Self::into_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))),
+            Self::List(items) => Value::List(Rc::new(RefCell::new(
+                items
+                    .into_iter()
+                    .map(Self::into_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ))),
+            Self::Dict(entries) => {
+                let mut map = BTreeMap::new();
+                for (key, value) in entries {
+                    map.insert(key, value.into_value()?);
+                }
+                Value::Dict(Rc::new(RefCell::new(map)))
+            }
+            Self::Result(result) => Value::Result(Rc::new(match result {
+                Ok(inner) => StdResult::Ok(inner.into_value()?),
+                Err(inner) => StdResult::Err(inner.into_value()?),
+            })),
+            Self::Option(option) => Value::Option(Rc::new(match option {
+                Some(inner) => Some(inner.into_value()?),
+                None => None,
+            })),
+            Self::Struct { type_name, fields } => {
+                let mut converted = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    converted.push((name, value.into_value()?));
+                }
+                Value::Struct(Rc::new(RefCell::new(StructInstance {
+                    type_name,
+                    fields: converted,
+                })))
+            }
+            Self::Channel(shared) => Value::Channel(Rc::new(ChannelHandle { shared })),
+        })
     }
 }

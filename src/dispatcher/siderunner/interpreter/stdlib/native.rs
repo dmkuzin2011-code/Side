@@ -654,7 +654,7 @@ fn convert_arg(
             Ok(Slot::Int(i64::from(flag)))
         }
         ExternType::Str => {
-            let Value::Str(text) = value else {
+            let (Value::Str(text) | Value::FString(text)) = value else {
                 return Err(arg_mismatch(symbol, param_name, index, "string", value));
             };
             let cstring = CString::new(&**text).map_err(|_| {

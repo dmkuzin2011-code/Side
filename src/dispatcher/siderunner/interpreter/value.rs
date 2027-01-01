@@ -90,6 +90,8 @@ pub enum Value {
     /// Single-precision float, produced by `float32(…)` or FFI calls
     Float32(f32),
     Str(Rc<str>),
+    /// Result of an `f"…"` literal: a separate string subtype with `.format()`
+    FString(Rc<str>),
     Bool(bool),
     Null,
     Array(Rc<RefCell<Vec<Value>>>),
@@ -148,7 +150,7 @@ impl PartialEq for Value {
             }
             (Value::TypedInt(a, _), Value::Float32(b))
             | (Value::Float32(b), Value::TypedInt(a, _)) => *a as f64 == *b as f64,
-            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Str(a) | Value::FString(a), Value::Str(b) | Value::FString(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Null, Value::Null) => true,
             (Value::Array(a), Value::Array(b)) | (Value::List(a), Value::List(b)) => {
@@ -186,13 +188,21 @@ fn format_float(f: f64) -> String {
 }
 
 impl Value {
+    /// Text when the value is a string or an f-string
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(text) | Value::FString(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn truthy(&self) -> bool {
         match self {
             Value::Int(n) => *n != 0,
             Value::Float(f) => *f != 0.0,
             Value::TypedInt(n, _) => *n != 0,
             Value::Float32(f) => *f != 0.0,
-            Value::Str(s) => !s.is_empty(),
+            Value::Str(s) | Value::FString(s) => !s.is_empty(),
             Value::Bool(b) => *b,
             Value::Null => false,
             Value::Array(items) | Value::List(items) => !items.borrow().is_empty(),
@@ -214,7 +224,7 @@ impl Value {
             Value::Float(f) => format_float(*f),
             Value::Float32(f) => format_float(*f as f64),
             Value::TypedInt(n, _) => n.to_string(),
-            Value::Str(s) => s.to_string(),
+            Value::Str(s) | Value::FString(s) => s.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".into(),
             Value::Array(items) | Value::List(items) => format_items(&items.borrow()),
@@ -255,6 +265,7 @@ impl Value {
             Value::TypedInt(_, kind) => kind.name(),
             Value::Float32(_) => "float32",
             Value::Str(_) => "string",
+            Value::FString(_) => "fstring",
             Value::Bool(_) => "bool",
             Value::Null => "null",
             Value::Array(_) => "array",

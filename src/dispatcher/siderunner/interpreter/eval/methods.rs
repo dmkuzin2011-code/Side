@@ -25,7 +25,7 @@ impl Interpreter<'_> {
                     check_arity(method, &args, 1, 1, line)?;
                     let extra = match &args[0] {
                         Value::List(other) | Value::Array(other) => other.borrow().clone(),
-                        Value::Str(text) => {
+                        Value::Str(text) | Value::FString(text) => {
                             text.chars().map(|c| Value::Str(c.to_string().into())).collect()
                         }
                         other => {
@@ -163,7 +163,7 @@ impl Interpreter<'_> {
                 }
                 "get" => {
                     check_arity(method, &args, 1, 2, line)?;
-                    let Value::Str(key) = &args[0] else {
+                    let (Value::Str(key) | Value::FString(key)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!("dict keys must be strings, got {}", args[0].type_name()),
@@ -177,7 +177,7 @@ impl Interpreter<'_> {
                 }
                 "contains" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(key) = &args[0] else {
+                    let (Value::Str(key) | Value::FString(key)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!("dict keys must be strings, got {}", args[0].type_name()),
@@ -187,7 +187,7 @@ impl Interpreter<'_> {
                 }
                 "pop" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(key) = &args[0] else {
+                    let (Value::Str(key) | Value::FString(key)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!("dict keys must be strings, got {}", args[0].type_name()),
@@ -204,7 +204,7 @@ impl Interpreter<'_> {
                 }
                 _ => Err(no_method(method, "dict", line)),
             },
-            Value::Str(text) => match method {
+            Value::Str(text) | Value::FString(text) => match method {
                 "upper" => {
                     check_arity(method, &args, 0, 0, line)?;
                     Ok(Value::Str(text.to_uppercase().into()))
@@ -224,7 +224,7 @@ impl Interpreter<'_> {
                             .split_whitespace()
                             .map(|s| Value::Str(s.to_string().into()))
                             .collect(),
-                        Some(Value::Str(sep)) => text
+                        Some(Value::Str(sep) | Value::FString(sep)) => text
                             .split(&**sep)
                             .map(|s| Value::Str(s.to_string().into()))
                             .collect(),
@@ -242,35 +242,39 @@ impl Interpreter<'_> {
                 }
                 "replace" => {
                     check_arity(method, &args, 2, 2, line)?;
-                    let (Value::Str(from), Value::Str(to)) = (&args[0], &args[1]) else {
+                    let (
+                        Value::Str(from) | Value::FString(from),
+                        Value::Str(to) | Value::FString(to),
+                    ) = (&args[0], &args[1])
+                    else {
                         return Err(RuntimeError::new(line, "`replace` expects two strings"));
                     };
                     Ok(Value::Str(text.replace(&**from, &**to).into()))
                 }
                 "contains" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(needle) = &args[0] else {
+                    let (Value::Str(needle) | Value::FString(needle)) = &args[0] else {
                         return Err(RuntimeError::new(line, "`contains` expects a string"));
                     };
                     Ok(Value::Bool(text.contains(&**needle)))
                 }
                 "starts_with" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(prefix) = &args[0] else {
+                    let (Value::Str(prefix) | Value::FString(prefix)) = &args[0] else {
                         return Err(RuntimeError::new(line, "`starts_with` expects a string"));
                     };
                     Ok(Value::Bool(text.starts_with(&**prefix)))
                 }
                 "ends_with" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(suffix) = &args[0] else {
+                    let (Value::Str(suffix) | Value::FString(suffix)) = &args[0] else {
                         return Err(RuntimeError::new(line, "`ends_with` expects a string"));
                     };
                     Ok(Value::Bool(text.ends_with(&**suffix)))
                 }
                 "find" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(needle) = &args[0] else {
+                    let (Value::Str(needle) | Value::FString(needle)) = &args[0] else {
                         return Err(RuntimeError::new(line, "`find` expects a string"));
                     };
                     let position = text
@@ -279,6 +283,7 @@ impl Interpreter<'_> {
                         .unwrap_or(-1);
                     Ok(Value::Int(position))
                 }
+                "format" => format_template(&text, &args, line),
                 _ => Err(no_method(method, "string", line)),
             },
             Value::Result(result) => match method {
@@ -348,14 +353,14 @@ impl Interpreter<'_> {
             Value::File(handle) => match method {
                 "write" => {
                     check_arity(method, &args, 1, 2, line)?;
-                    let Value::Str(text) = &args[0] else {
+                    let (Value::Str(text) | Value::FString(text)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!("write expects a string, got {}", args[0].type_name()),
                         ));
                     };
                     if let Some(encoding) = args.get(1) {
-                        let Value::Str(encoding) = encoding else {
+                        let (Value::Str(encoding) | Value::FString(encoding)) = encoding else {
                             return Err(RuntimeError::new(
                                 line,
                                 format!(
@@ -534,7 +539,7 @@ impl Interpreter<'_> {
                 }
                 "read_until" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(marker) = &args[0] else {
+                    let (Value::Str(marker) | Value::FString(marker)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!(
@@ -598,7 +603,7 @@ impl Interpreter<'_> {
                 }
                 "write" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(text) = &args[0] else {
+                    let (Value::Str(text) | Value::FString(text)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!("write expects a string, got {}", args[0].type_name()),
@@ -648,7 +653,7 @@ impl Interpreter<'_> {
             Value::Library(library) => match method {
                 "has" => {
                     check_arity(method, &args, 1, 1, line)?;
-                    let Value::Str(name) = &args[0] else {
+                    let (Value::Str(name) | Value::FString(name)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!(
@@ -739,7 +744,7 @@ impl Interpreter<'_> {
                 }
                 "call_float" => {
                     check_arity(method, &args, 1, 7, line)?;
-                    let Value::Str(name) = &args[0] else {
+                    let (Value::Str(name) | Value::FString(name)) = &args[0] else {
                         return Err(RuntimeError::new(
                             line,
                             format!(
@@ -775,7 +780,7 @@ impl Interpreter<'_> {
                     let name = ffi_symbol_name(method, &args, line)?;
                     let mut text_args = Vec::with_capacity(args.len() - 1);
                     for arg in &args[1..] {
-                        let Value::Str(text) = arg else {
+                        let (Value::Str(text) | Value::FString(text)) = arg else {
                             return Err(RuntimeError::new(
                                 line,
                                 format!(
@@ -955,7 +960,7 @@ impl Interpreter<'_> {
                 "write_str" => {
                     check_arity(method, &args, 2, 2, line)?;
                     let offset = buffer_offset(method, &args[0], line)?;
-                    let Value::Str(text) = &args[1] else {
+                    let (Value::Str(text) | Value::FString(text)) = &args[1] else {
                         return Err(RuntimeError::new(
                             line,
                             format!(
@@ -1048,7 +1053,7 @@ impl Interpreter<'_> {
             "from" => {
                 check_arity(method, &args, 1, 1, line)?;
                 let bytes = match &args[0] {
-                    Value::Str(text) => text.as_bytes().to_vec(),
+                    Value::Str(text) | Value::FString(text) => text.as_bytes().to_vec(),
                     Value::List(_) | Value::Array(_) => bytes_payload(&args[0], line)?,
                     other => {
                         return Err(RuntimeError::new(
@@ -1162,7 +1167,7 @@ fn buffer_slice_mut<'a>(
 
 fn bytes_payload(value: &Value, line: usize) -> Result<Vec<u8>, RuntimeError> {
     match value {
-        Value::Str(text) => Ok(text.as_bytes().to_vec()),
+        Value::Str(text) | Value::FString(text) => Ok(text.as_bytes().to_vec()),
         Value::List(items) | Value::Array(items) => {
             let mut out = Vec::new();
             for item in items.borrow().iter() {
@@ -1193,7 +1198,7 @@ fn ffi_symbol_name<'a>(
     line: usize,
 ) -> Result<&'a str, RuntimeError> {
     match &args[0] {
-        Value::Str(name) => Ok(&**name),
+        Value::Str(name) | Value::FString(name) => Ok(&**name),
         other => Err(RuntimeError::new(
             line,
             format!(
@@ -1229,4 +1234,72 @@ fn ffi_int_args(method: &str, args: &[Value], line: usize) -> Result<Vec<i64>, R
         }
     }
     Ok(out)
+}
+
+/// Python-style positional formatting: `{}` takes the next argument, `{0}` an
+/// explicit one, `{{` and `}}` produce literal braces
+fn format_template(template: &str, args: &[Value], line: usize) -> Result<Value, RuntimeError> {
+    let chars: Vec<char> = template.chars().collect();
+    let mut out = String::new();
+    let mut next_auto = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '{' => {
+                if chars.get(i + 1) == Some(&'{') {
+                    out.push('{');
+                    i += 2;
+                    continue;
+                }
+                let Some(close) = (i + 1..chars.len()).find(|&p| chars[p] == '}') else {
+                    return Err(RuntimeError::new(
+                        line,
+                        "unclosed `{` in format string",
+                    ));
+                };
+                let spec: String = chars[i + 1..close].iter().collect();
+                let spec = spec.trim();
+                let index = if spec.is_empty() {
+                    let index = next_auto;
+                    next_auto += 1;
+                    index
+                } else if let Ok(index) = spec.parse::<usize>() {
+                    index
+                } else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!(
+                            "unsupported format placeholder `{{{spec}}}`; use `{{}}` or `{{0}}` positional indexes"
+                        ),
+                    ));
+                };
+                let Some(value) = args.get(index) else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!(
+                            "not enough arguments for format string: placeholder {index} needs a value"
+                        ),
+                    ));
+                };
+                out.push_str(&value.to_text());
+                i = close + 1;
+            }
+            '}' => {
+                if chars.get(i + 1) == Some(&'}') {
+                    out.push('}');
+                    i += 2;
+                    continue;
+                }
+                return Err(RuntimeError::new(
+                    line,
+                    "single `}` in format string; use `}}` for a literal brace",
+                ));
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    Ok(Value::Str(out.into()))
 }

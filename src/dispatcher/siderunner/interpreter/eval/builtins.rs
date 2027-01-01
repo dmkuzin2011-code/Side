@@ -35,7 +35,9 @@ impl Interpreter<'_> {
             "len" => {
                 check_arity(name, &args, 1, 1, line)?;
                 match &args[0] {
-                    Value::Str(text) => Ok(Value::Int(text.chars().count() as i64)),
+                    Value::Str(text) | Value::FString(text) => {
+                        Ok(Value::Int(text.chars().count() as i64))
+                    }
                     Value::Array(items) | Value::List(items) => {
                         Ok(Value::Int(items.borrow().len() as i64))
                     }
@@ -75,7 +77,7 @@ impl Interpreter<'_> {
             }
             "ord" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(text) = &args[0] else {
+                let (Value::Str(text) | Value::FString(text)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!("ord expects a string, got {}", args[0].type_name()),
@@ -94,9 +96,11 @@ impl Interpreter<'_> {
                     Value::Float(f) => Ok(Value::Int(*f as i64)),
                     Value::Float32(f) => Ok(Value::Int(*f as i64)),
                     Value::Bool(b) => Ok(Value::Int(*b as i64)),
-                    Value::Str(text) => text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
-                        RuntimeError::new(line, format!("cannot convert `{text}` to int"))
-                    }),
+                    Value::Str(text) | Value::FString(text) => {
+                        text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
+                            RuntimeError::new(line, format!("cannot convert `{text}` to int"))
+                        })
+                    }
                     other => Err(RuntimeError::new(
                         line,
                         format!("cannot convert {} to int", other.type_name()),
@@ -111,7 +115,7 @@ impl Interpreter<'_> {
                     Value::Float(f) => Some(*f as i64),
                     Value::Float32(f) => Some(*f as i64),
                     Value::Bool(b) => Some(*b as i64),
-                    Value::Str(text) => text.trim().parse::<i64>().ok(),
+                    Value::Str(text) | Value::FString(text) => text.trim().parse::<i64>().ok(),
                     _ => None,
                 };
                 Ok(Value::Option(Rc::new(value.map(Value::Int))))
@@ -124,7 +128,7 @@ impl Interpreter<'_> {
                     Value::Float(f) => Some(*f),
                     Value::Float32(f) => Some(f64::from(*f)),
                     Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-                    Value::Str(text) => text.trim().parse::<f64>().ok(),
+                    Value::Str(text) | Value::FString(text) => text.trim().parse::<f64>().ok(),
                     _ => None,
                 };
                 Ok(Value::Option(Rc::new(value.map(Value::Float))))
@@ -170,7 +174,7 @@ impl Interpreter<'_> {
             }
             "exists" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(path) = &args[0] else {
+                let (Value::Str(path) | Value::FString(path)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!("exists expects a path string, got {}", args[0].type_name()),
@@ -180,7 +184,7 @@ impl Interpreter<'_> {
             }
             "File" => {
                 check_arity(name, &args, 1, 2, line)?;
-                let Value::Str(path) = &args[0] else {
+                let (Value::Str(path) | Value::FString(path)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!("`File` expects a path string, got {}", args[0].type_name()),
@@ -188,7 +192,7 @@ impl Interpreter<'_> {
                 };
                 let mode = match args.get(1) {
                     None => FileMode::ReadWrite,
-                    Some(Value::Str(mode)) => match &**mode {
+                    Some(Value::Str(mode) | Value::FString(mode)) => match &**mode {
                         "r" => FileMode::Read,
                         "w" => FileMode::Write,
                         "a" => FileMode::Append,
@@ -216,7 +220,7 @@ impl Interpreter<'_> {
             }
             "env" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(key) = &args[0] else {
+                let (Value::Str(key) | Value::FString(key)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!("env expects a variable name, got {}", args[0].type_name()),
@@ -228,7 +232,9 @@ impl Interpreter<'_> {
             }
             "env_or" => {
                 check_arity(name, &args, 2, 2, line)?;
-                let (Value::Str(key), Value::Str(default)) = (&args[0], &args[1]) else {
+                let (Value::Str(key) | Value::FString(key), Value::Str(default) | Value::FString(default)) =
+                    (&args[0], &args[1])
+                else {
                     return Err(RuntimeError::new(line, "env_or expects two strings"));
                 };
                 Ok(Value::Str(
@@ -239,7 +245,7 @@ impl Interpreter<'_> {
             }
             "spawn" => {
                 check_arity(name, &args, 1, 2, line)?;
-                let Value::Str(program) = &args[0] else {
+                let (Value::Str(program) | Value::FString(program)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!("spawn expects a command name, got {}", args[0].type_name()),
@@ -250,7 +256,7 @@ impl Interpreter<'_> {
                     None => {}
                     Some(Value::List(items)) | Some(Value::Array(items)) => {
                         for item in items.borrow().iter() {
-                            let Value::Str(arg) = item else {
+                            let (Value::Str(arg) | Value::FString(arg)) = item else {
                                 return Err(RuntimeError::new(
                                     line,
                                     format!(
@@ -280,8 +286,10 @@ impl Interpreter<'_> {
             "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" => {
                 let expected = if name == "regex_replace" { 3 } else { 2 };
                 check_arity(name, &args, expected, expected, line)?;
-                let (Some(Value::Str(pattern)), Some(Value::Str(text))) =
-                    (args.first(), args.get(1))
+                let (
+                    Some(Value::Str(pattern) | Value::FString(pattern)),
+                    Some(Value::Str(text) | Value::FString(text)),
+                ) = (args.first(), args.get(1))
                 else {
                     return Err(RuntimeError::new(
                         line,
@@ -306,7 +314,9 @@ impl Interpreter<'_> {
                         Ok(Value::List(Rc::new(RefCell::new(found))))
                     }
                     _ => {
-                        let Some(Value::Str(replacement)) = args.get(2) else {
+                        let Some(Value::Str(replacement) | Value::FString(replacement)) =
+                            args.get(2)
+                        else {
                             return Err(RuntimeError::new(
                                 line,
                                 "regex_replace expects a replacement string",
@@ -323,7 +333,7 @@ impl Interpreter<'_> {
             }
             "net::listen" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(addr) = &args[0] else {
+                let (Value::Str(addr) | Value::FString(addr)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -338,7 +348,7 @@ impl Interpreter<'_> {
             }
             "net::connect" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(addr) = &args[0] else {
+                let (Value::Str(addr) | Value::FString(addr)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -353,7 +363,7 @@ impl Interpreter<'_> {
             }
             "native::load" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(path) = &args[0] else {
+                let (Value::Str(path) | Value::FString(path)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -368,7 +378,7 @@ impl Interpreter<'_> {
             }
             "http::parse_request" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(text) = &args[0] else {
+                let (Value::Str(text) | Value::FString(text)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -404,7 +414,7 @@ impl Interpreter<'_> {
                         format!("invalid HTTP status code {status}"),
                     ));
                 }
-                let Value::Str(body) = &args[1] else {
+                let (Value::Str(body) | Value::FString(body)) = &args[1] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -415,7 +425,7 @@ impl Interpreter<'_> {
                 };
                 let content_type = match args.get(2) {
                     None | Some(Value::Null) => String::new(),
-                    Some(Value::Str(text)) => text.to_string(),
+                    Some(Value::Str(text) | Value::FString(text)) => text.to_string(),
                     Some(other) => {
                         return Err(RuntimeError::new(
                             line,
@@ -456,7 +466,7 @@ impl Interpreter<'_> {
             }
             "http::request" => {
                 check_arity(name, &args, 2, 5, line)?;
-                let Value::Str(method) = &args[0] else {
+                let (Value::Str(method) | Value::FString(method)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -465,7 +475,7 @@ impl Interpreter<'_> {
                         ),
                     ));
                 };
-                let Value::Str(url) = &args[1] else {
+                let (Value::Str(url) | Value::FString(url)) = &args[1] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -495,7 +505,7 @@ impl Interpreter<'_> {
                 let body = match args.get(3) {
                     None => None,
                     Some(value) if is_absent(value) => None,
-                    Some(Value::Str(text)) => Some(text.to_string()),
+                    Some(Value::Str(text) | Value::FString(text)) => Some(text.to_string()),
                     Some(other) => {
                         return Err(RuntimeError::new(
                             line,
@@ -534,7 +544,7 @@ impl Interpreter<'_> {
             }
             "async::fetch" => {
                 check_arity(name, &args, 1, 1, line)?;
-                let Value::Str(url) = &args[0] else {
+                let (Value::Str(url) | Value::FString(url)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -551,7 +561,7 @@ impl Interpreter<'_> {
                     Value::List(items) | Value::Array(items) => {
                         let mut urls = Vec::new();
                         for item in items.borrow().iter() {
-                            let Value::Str(url) = item else {
+                            let (Value::Str(url) | Value::FString(url)) = item else {
                                 return Err(RuntimeError::new(
                                     line,
                                     format!(
@@ -599,7 +609,7 @@ impl Interpreter<'_> {
             }
             "side::task" => {
                 check_arity(name, &args, 1, 2, line)?;
-                let Value::Str(task) = &args[0] else {
+                let (Value::Str(task) | Value::FString(task)) = &args[0] else {
                     return Err(RuntimeError::new(
                         line,
                         format!(
@@ -613,7 +623,7 @@ impl Interpreter<'_> {
                     Some(Value::List(items)) | Some(Value::Array(items)) => {
                         let mut values = Vec::new();
                         for item in items.borrow().iter() {
-                            let Value::Str(text) = item else {
+                            let (Value::Str(text) | Value::FString(text)) = item else {
                                 return Err(RuntimeError::new(
                                     line,
                                     format!(
@@ -677,7 +687,7 @@ pub(super) fn value_to_i128(value: &Value) -> Result<i128, String> {
         Value::Float(f) => Ok(*f as i128),
         Value::Float32(f) => Ok(*f as i128),
         Value::Bool(b) => Ok(*b as i128),
-        Value::Str(text) => text
+        Value::Str(text) | Value::FString(text) => text
             .trim()
             .parse::<i128>()
             .map_err(|_| format!("cannot convert `{text}` to integer")),
@@ -692,7 +702,7 @@ pub(super) fn value_to_f64(value: &Value) -> Result<f64, String> {
         Value::Float(f) => Ok(*f),
         Value::Float32(f) => Ok(*f as f64),
         Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        Value::Str(text) => text
+        Value::Str(text) | Value::FString(text) => text
             .trim()
             .parse::<f64>()
             .map_err(|_| format!("cannot convert `{text}` to float")),

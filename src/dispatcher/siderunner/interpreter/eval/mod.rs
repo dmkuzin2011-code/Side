@@ -11,8 +11,8 @@ use std::rc::Rc;
 use regex::Regex;
 
 use super::ast::{
-    BinaryOp, Expr, ExternFn, ExternType, Interner, LValue, Param, Pattern, Program, Stmt, Symbol,
-    UnaryOp,
+    BinaryOp, Expr, ExternFn, ExternType, FStringPart, Interner, LValue, Param, Pattern, Program,
+    Stmt, Symbol, UnaryOp,
 };
 use super::lexer::Part;
 use super::modules::SourceMap;
@@ -568,7 +568,7 @@ impl Interpreter<'_> {
                 .keys()
                 .map(|key| Value::Str(key.clone().into()))
                 .collect()),
-            Value::Str(text) => Ok(text
+            Value::Str(text) | Value::FString(text) => Ok(text
                 .chars()
                 .map(|c| Value::Str(Rc::from(c.to_string())))
                 .collect()),
@@ -648,6 +648,19 @@ impl Interpreter<'_> {
             Expr::Str(s) => Ok(Value::Str(self.strings[s.0 as usize].clone())),
             Expr::Var(name) => self.lookup(*name, line),
             Expr::Template(parts) => Ok(Value::Str(self.interpolate(parts, line)?.into())),
+            Expr::FString(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    match part {
+                        FStringPart::Text(text) => out.push_str(text),
+                        FStringPart::Expr(expr) => {
+                            let value = self.eval(expr, line)?;
+                            out.push_str(&value.to_text());
+                        }
+                    }
+                }
+                Ok(Value::FString(out.into()))
+            }
             Expr::Capture {
                 line: capture_line,
                 name,
@@ -709,7 +722,7 @@ impl Interpreter<'_> {
                 let mut map = BTreeMap::new();
                 for (key, value) in pairs {
                     let key = self.eval(key, line)?;
-                    let Value::Str(key) = key else {
+                    let (Value::Str(key) | Value::FString(key)) = key else {
                         return Err(RuntimeError::new(
                             line,
                             format!("dict keys must be strings, got {}", key.type_name()),

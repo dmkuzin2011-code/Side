@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::super::{CONSOLE, ensure_initialized};
-use super::interpreter::{expand_with_plugins, parse};
+use super::interpreter::{analyze, expand_with_plugins, parse};
 use crate::plugins;
 use super::run::run_script_file;
 use crate::config::{AppConfig, CONFIG};
@@ -28,13 +28,14 @@ pub fn cmd_run(
     target: &str,
     dry_run: bool,
     extra_args: &[String],
+    strict: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 1. resolve the alias chain from config (remembered between runs)
     let target = resolve_alias_chain(target)?;
 
     // 2. if target is an existing file, run it directly (.side syntax)
     if Path::new(&target).exists() {
-        return run_script_file(&target, dry_run, None, extra_args);
+        return run_script_file(&target, dry_run, None, extra_args, strict);
     }
 
     // 3. look up script in scripts/main.toml next to the current directory
@@ -59,7 +60,13 @@ pub fn cmd_run(
             let mut args: Vec<String> = entry.args.clone().unwrap_or_default();
             args.extend(extra_args.iter().cloned());
             let path = resolve_script_path(file)?;
-            run_script_file(&path.to_string_lossy(), dry_run, Some(write_on), &args)
+            run_script_file(
+                &path.to_string_lossy(),
+                dry_run,
+                Some(write_on),
+                &args,
+                strict,
+            )
         }
         _ => Err(format!("Script {target} has neither bin nor file").into()),
     }
@@ -162,7 +169,7 @@ pub fn run_named_task(name: &str, extra_args: &[String]) -> Result<i32, String> 
         }
         (None, Some(file)) => {
             let path = resolve_script_path(file).map_err(|e| e.to_string())?;
-            run_script_file(&path.to_string_lossy(), false, Some(write_on), &args)
+            run_script_file(&path.to_string_lossy(), false, Some(write_on), &args, false)
                 .map(|()| 0)
                 .map_err(|e| e.to_string())
         }
@@ -236,6 +243,86 @@ pub fn cmd_check(target: &str) -> Result<(), Box<dyn std::error::Error>> {
                 "[green]ok[/] [cyan]{}[/] [yellow]({} statements)[/]",
                 escape(&report.path),
                 report.statements
+            ));
+            Ok(())
+        }
+        _ => Err(format!("Script {target} has neither bin nor file").into()),
+    }
+}
+
+/// Runs the static safety analyzer on a `.side` file and prints its warnings
+fn analyze_script_file(path: &str) -> Result<usize, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let base_dir = Path::new(path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let plugin_sources = plugins::load_sources();
+    let mut expanded = expand_with_plugins(&content, base_dir, &plugin_sources)
+        .map_err(|error| format!("{path}:{}: {}", error.line, error.message))?;
+    expanded.map.main_file = Some(path.to_string());
+    let program = parse(&expanded.source).map_err(|error| {
+        let (file, line) = expanded.map.resolve(error.line);
+        match file {
+            Some(file) => format!("{file}:{line}: {}", error.message),
+            None => format!("line {line}: {}", error.message),
+        }
+    })?;
+    let warnings = analyze(&program);
+    for warning in &warnings {
+        let (file, line) = expanded.map.resolve(warning.line);
+        let location = match file {
+            Some(file) => format!("{file}:{line}"),
+            None => format!("line {line}"),
+        };
+        CONSOLE.print(&format!(
+            r"[yellow]\[WARN][/] {location}: {}",
+            escape(&warning.to_string())
+        ));
+    }
+    Ok(warnings.len())
+}
+
+/// Analyze a script or task for unsafe patterns without running it
+pub fn cmd_analyze(target: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let target = resolve_alias_chain(target)?;
+
+    if Path::new(&target).exists() {
+        let count = analyze_script_file(&target)?;
+        if count > 0 {
+            return Err(format!("{count} safety warning(s) in {target}").into());
+        }
+        CONSOLE.print(&format!(
+            "[green]ok[/] [cyan]{}[/] [yellow](no safety warnings)[/]",
+            escape(&target)
+        ));
+        return Ok(());
+    }
+
+    ensure_initialized()?;
+    let project = AppConfig::load_project()?;
+    let entry = project
+        .scripts
+        .get(&target)
+        .ok_or_else(|| format!("Script/alias not found: {target}"))?;
+    match (&entry.bin, &entry.file) {
+        (Some(bin), _) => {
+            CONSOLE.print(&format!(
+                "[yellow]task `{}` runs binary `{}` — nothing to analyze[/]",
+                escape(&target),
+                escape(bin)
+            ));
+            Ok(())
+        }
+        (None, Some(file)) => {
+            let path = resolve_script_path(file)?;
+            let path = path.to_string_lossy().into_owned();
+            let count = analyze_script_file(&path)?;
+            if count > 0 {
+                return Err(format!("{count} safety warning(s) in {path}").into());
+            }
+            CONSOLE.print(&format!(
+                "[green]ok[/] [cyan]{}[/] [yellow](no safety warnings)[/]",
+                escape(&path)
             ));
             Ok(())
         }

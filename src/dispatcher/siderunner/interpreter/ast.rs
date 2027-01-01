@@ -298,6 +298,14 @@ pub enum Stmt {
         namespace: Option<String>,
         functions: Vec<ExternFn>,
     },
+    /// `try { ... } catch [name] { ... }`: runtime errors from the body are
+    /// bound to `name` (as a string) and the catch block runs instead
+    Try {
+        line: usize,
+        body: Vec<Stmt>,
+        catch_var: Symbol,
+        catch_body: Vec<Stmt>,
+    },
     Return {
         line: usize,
         value: Option<Expr>,

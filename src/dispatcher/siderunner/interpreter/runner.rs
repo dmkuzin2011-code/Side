@@ -4,6 +4,7 @@ use std::process::Command;
 use crate::dispatcher::CONSOLE;
 use rich_rust::markup::escape;
 
+use super::analyzer::analyze;
 use super::eval::{CommandRunner, ErrorFrame, RunContext, RuntimeError, execute_with_context};
 use super::modules::expand_with_plugins;
 use super::parser::parse;
@@ -96,6 +97,7 @@ pub fn run_script(
     dry_run: bool,
     write_on: bool,
     extra_args: &[String],
+    strict: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let plugin_sources = plugins::load_sources();
     let mut expanded = expand_with_plugins(source, base_dir, &plugin_sources)?;
@@ -110,6 +112,25 @@ pub fn run_script(
         });
         scoped
     })?;
+    let warnings = analyze(&program);
+    for warning in &warnings {
+        let (file, line) = expanded.map.resolve(warning.line);
+        let location = match file {
+            Some(file) => format!("{file}:{line}"),
+            None => format!("line {line}"),
+        };
+        CONSOLE.print(&format!(
+            r"[yellow]\[WARN][/] {location}: {}",
+            escape(&warning.to_string())
+        ));
+    }
+    if strict && !warnings.is_empty() {
+        return Err(format!(
+            "analysis found {} safety warning(s); fix them or run without --strict",
+            warnings.len()
+        )
+        .into());
+    }
     let mut runner = ProcessRunner {
         dry_run,
         write_on,

@@ -10,6 +10,7 @@ pub fn run_script_file(
     dry_run: bool,
     write_on: Option<bool>,
     extra_args: &[String],
+    strict: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let content = fs::read_to_string(path)?;
     let write_on = write_on.unwrap_or_else(|| CONFIG.lock().unwrap().settings.write_on);
@@ -23,5 +24,6 @@ pub fn run_script_file(
         dry_run,
         write_on,
         extra_args,
+        strict,
     )
 }

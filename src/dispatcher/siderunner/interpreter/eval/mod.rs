@@ -486,6 +486,29 @@ impl Interpreter<'_> {
                 }
                 Ok(Flow::Next)
             }
+            Stmt::Try {
+                body,
+                catch_var,
+                catch_body,
+                ..
+            } => match self.exec_block(body) {
+                Ok(flow) => Ok(flow),
+                Err(error) => {
+                    let previous = self
+                        .variables
+                        .insert(*catch_var, Value::Str(error.message.into()));
+                    let result = self.exec_block(catch_body);
+                    match previous {
+                        Some(old) => {
+                            self.variables.insert(*catch_var, old);
+                        }
+                        None => {
+                            self.variables.remove(catch_var);
+                        }
+                    }
+                    result
+                }
+            },
             Stmt::Return { line, value } => {
                 let value = match value {
                     Some(expr) => self.eval(expr, *line)?,

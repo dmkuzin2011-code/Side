@@ -43,9 +43,11 @@ pub fn dispatcher() -> ExitCode {
         Some(Commands::Run {
             target,
             dry_run,
+            strict,
             extra_args,
-        }) => siderunner::etc::cmd_run(target, *dry_run, extra_args),
+        }) => siderunner::etc::cmd_run(target, *dry_run, extra_args, *strict),
         Some(Commands::Check { target }) => siderunner::etc::cmd_check(target),
+        Some(Commands::Analyze { target }) => siderunner::etc::cmd_analyze(target),
         Some(Commands::Fmt { paths, check, diff }) => fmt_cmd::cmd_fmt(paths, *check, *diff),
         Some(Commands::Pkg { action }) => pkg_cmd::cmd_pkg(action),
         Some(Commands::Up { names }) => process_cmd::cmd_up(names),

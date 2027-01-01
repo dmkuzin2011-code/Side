@@ -103,6 +103,32 @@ impl Interpreter<'_> {
                     )),
                 }
             }
+            "try_int" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let value = match &args[0] {
+                    Value::Int(n) => Some(*n),
+                    Value::TypedInt(n, _) => Some(*n as i64),
+                    Value::Float(f) => Some(*f as i64),
+                    Value::Float32(f) => Some(*f as i64),
+                    Value::Bool(b) => Some(*b as i64),
+                    Value::Str(text) => text.trim().parse::<i64>().ok(),
+                    _ => None,
+                };
+                Ok(Value::Option(Rc::new(value.map(Value::Int))))
+            }
+            "try_float" => {
+                check_arity(name, &args, 1, 1, line)?;
+                let value = match &args[0] {
+                    Value::Int(n) => Some(*n as f64),
+                    Value::TypedInt(n, _) => Some(*n as f64),
+                    Value::Float(f) => Some(*f),
+                    Value::Float32(f) => Some(f64::from(*f)),
+                    Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+                    Value::Str(text) => text.trim().parse::<f64>().ok(),
+                    _ => None,
+                };
+                Ok(Value::Option(Rc::new(value.map(Value::Float))))
+            }
             "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64" => {
                 check_arity(name, &args, 1, 1, line)?;
                 let kind = int_kind_by_name(name).expect("typed integer name is matched above");

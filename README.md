@@ -54,11 +54,12 @@ Hello, Side!
 | Command | Behavior |
 | --- | --- |
 | `side init` | Creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`), `bin/` and `plugins/` in the current directory. |
-| `side run <target> [--dry-run] [-- <args...>]` | Runs a `.side` file, a task from `scripts/main.toml` or an alias chain; extra arguments are passed to the script as `$args`. |
+| `side run <target> [--dry-run] [--strict] [-- <args...>]` | Runs a `.side` file, a task from `scripts/main.toml` or an alias chain; extra arguments are passed to the script as `$args`. Safety analyzer warnings are printed before execution; `--strict` aborts on them. |
 | `side alias add <name> <target>` / `list` / `remove <name>` | Manages global aliases stored in the system config folder (`aliases.toml`). |
 | `side bin <name> [args...]` | Runs a binary from `bin/`. |
 | `side proxy [--nginx \| --container]` | Parses `scripts/proxy.toml`, generates an nginx snippet (`--nginx`, default `scripts/side-proxy.conf`) or runs the built-in TCP proxy (`--container`). |
 | `side check <target>` | Checks a `.side` file or task without running it: includes, syntax and statement count; errors point at the file and line. |
+| `side analyze <target>` | Runs the static safety analyzer without executing: unchecked `unwrap()`, conversions that can fail, divisions without a zero check, `File.read()` without `exists()`, unreachable code; exits with code 1 when warnings are found. |
 | `side fmt [paths...] [--check \| --diff]` | Formats `.side` files (indentation, spacing, `$` variables per `[format]` in `scripts/main.toml`); `--check` and `--diff` do not write files. |
 | `side pkg add <name> <source>` / `list` / `remove <name>` | Installs a module from a git URL or a local path into `.venv`, records it in `side.lock`, lists or removes packages. |
 | `side up [names...]` | Starts processes from `scripts/processes.toml` in the foreground and supervises them (restarts per policy, logs, Ctrl+C stops all). |
@@ -362,6 +363,40 @@ Line [2]: index 5 out of range (length 2)
 ```
 
 `server.serve` prints the same scoped error for a failing handler (`[SERVE] handler ... failed: ...`) and continues with the next client, so one bad request cannot take the server down.
+
+### Handling errors
+
+Runtime errors can be caught with `try { ... } catch [e] { ... }`: the catch variable receives the error message as a string, and execution continues after the block. Errors raised in functions called from the `try` body are caught too; `return`, `break` and `continue` inside `try` are not errors and propagate normally.
+
+```side
+try {
+    set number = int(input("Number: "));
+    print(100 / $number);
+} catch [e] {
+    print("failed:", $e);
+}
+```
+
+`try_int(x)` and `try_float(x)` convert a value to an `int` / `float` and return an `Option` (`Some(value)` or `None`) instead of failing:
+
+```side
+set n = try_int(input("Number: "));
+if [ n.is_some() ] {
+    print("number:", n.unwrap());
+}
+```
+
+### Safety analyzer
+
+`side analyze <target>` (and every `side run`, before executing the script) runs a static pass over the AST and prints `[WARN]` lines with the rule name:
+
+- `unwrap` — `unwrap()` without an `is_ok()` / `is_some()` check (or a `match` arm) guarding it;
+- `conversion` — `int(...)` / `float(...)` / fixed-width conversions that may fail on non-numeric input (use `try_int` / `try_float` or validate with `regex_match`);
+- `division` — `/` or `%` by zero or by a divisor without a `!= 0` check;
+- `file` — `File.read()` without an `exists(path)` check;
+- `unreachable` — statements after `return`, `break`, `continue` or `exit`.
+
+`side run --strict` stops before execution when the analyzer finds warnings; without `--strict` the warnings are informational. `side analyze` exits with code 1 when there are warnings, so it can be used as a CI gate.
 
 ### Formatter
 

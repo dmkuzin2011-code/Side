@@ -416,6 +416,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("set") => Some("set"),
             Some("fn") => Some("fn"),
             Some("extern") => Some("extern"),
+            Some("try") => Some("try"),
             Some("return") => Some("return"),
             Some("break") => Some("break"),
             Some("continue") => Some("continue"),
@@ -457,6 +458,10 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("extern") => {
                 self.advance();
                 self.parse_extern(line)
+            }
+            Some("try") => {
+                self.advance();
+                self.parse_try(line)
             }
             Some("return") => {
                 self.advance();
@@ -585,6 +590,38 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     }
 
     /// Parses `[ <condition> ] {` followed by the block body
+    fn parse_try(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        self.expect("`{` to open the try block", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+        let body = self.parse_block()?;
+        self.expect_close_brace("try", line)?;
+        self.skip_separators();
+        if self.peek_keyword() != Some("catch") {
+            return Err(ParseError {
+                line: self.here(),
+                message: "expected `catch` after the `try` block".into(),
+            });
+        }
+        self.advance();
+        self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
+        let catch_var = self.expect_symbol("catch variable name")?;
+        self.expect("`]` to close the catch header", |kind| {
+            matches!(kind, TokenKind::RBracket)
+        })?;
+        self.expect("`{` to open the catch block", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+        let catch_body = self.parse_block()?;
+        self.expect_close_brace("catch", line)?;
+        Ok(Stmt::Try {
+            line,
+            body,
+            catch_var,
+            catch_body,
+        })
+    }
+
     fn parse_condition_block(&mut self) -> Result<(Expr, Vec<Stmt>), ParseError> {
         self.expect("`[`", |kind| matches!(kind, TokenKind::LBracket))?;
         let condition = self.parse_expr()?;

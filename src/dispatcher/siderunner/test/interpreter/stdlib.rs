@@ -47,6 +47,43 @@ fn user_module_is_loaded_from_venv_folder() {
 }
 
 #[test]
+fn package_submodules_are_resolved_by_module_path() {
+    let dir = std::env::temp_dir().join(format!("side-submodule-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let package = dir.join(".venv").join("rose");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("rose.side"),
+        "#include super::rose::routes\nfn entry [] { return routes_value(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("routes.side"),
+        "#include super::util\nfn routes_value [] { return util_value() + 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("util.side"),
+        "fn util_value [] { return 41; }\n",
+    )
+    .unwrap();
+
+    let source = "#include super::rose\nset x = entry();\necho $x;\n";
+    let expanded = expand_includes(source, Some(&dir)).unwrap();
+    let program = parse(&expanded.source).unwrap();
+    let mut runner = MockRunner::default();
+    execute(&program, &mut runner).unwrap();
+    assert_eq!(runner.calls, vec!["echo 42"]);
+
+    let err = expand_includes("#include super::rose::missing\n", Some(&dir)).unwrap_err();
+    assert!(
+        err.to_string().contains("cannot read module `rose::missing`"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn file_write_and_read_roundtrip() {
     let dir = std::env::temp_dir().join(format!("side-file-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

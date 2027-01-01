@@ -1032,6 +1032,66 @@ impl Interpreter<'_> {
             Value::Struct(instance) => {
                 self.call_struct_method(line, instance, method, args)
             }
+            Value::Channel(channel) => match method {
+                "send" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let item = TransferValue::from_value(&args[0])
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    channel
+                        .shared
+                        .send(item)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Null)
+                }
+                "try_send" => {
+                    check_arity(method, &args, 1, 1, line)?;
+                    let item = TransferValue::from_value(&args[0])
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    let sent = channel
+                        .shared
+                        .try_send(item)
+                        .map_err(|message| RuntimeError::new(line, message))?;
+                    Ok(Value::Bool(sent))
+                }
+                "receive" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    match channel.shared.receive() {
+                        Some(item) => Ok(Value::Option(Rc::new(Some(
+                            item.into_value()
+                                .map_err(|message| RuntimeError::new(line, message))?,
+                        )))),
+                        None => Ok(Value::Option(Rc::new(None))),
+                    }
+                }
+                "try_receive" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    match channel.shared.try_receive() {
+                        Some(item) => Ok(Value::Option(Rc::new(Some(
+                            item.into_value()
+                                .map_err(|message| RuntimeError::new(line, message))?,
+                        )))),
+                        None => Ok(Value::Option(Rc::new(None))),
+                    }
+                }
+                "close" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    channel.shared.close();
+                    Ok(Value::Null)
+                }
+                "len" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Int(channel.shared.len() as i64))
+                }
+                "capacity" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Int(channel.shared.capacity() as i64))
+                }
+                "is_closed" => {
+                    check_arity(method, &args, 0, 0, line)?;
+                    Ok(Value::Bool(channel.shared.is_closed()))
+                }
+                _ => Err(no_method(method, "channel", line)),
+            }
             other => Err(no_method(method, &other.type_name(), line)),
         }
     }

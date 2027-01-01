@@ -13,6 +13,7 @@ mod stdlib;
 mod structs;
 mod syntax;
 mod types;
+mod workers;
 
 #[derive(Default)]
 struct MockRunner {

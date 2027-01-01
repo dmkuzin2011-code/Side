@@ -597,6 +597,34 @@ set results = async::fetch_all(Vec["http://127.0.0.1:8080/a", "http://127.0.0.1:
 
 `async::fetch` runs one request and returns `Result` with the response body; `async::fetch_all` spawns every request as an independent `'static` tokio task, so they run concurrently, and returns a vec of `Result`s in the input order.
 
+### Workers and channels
+
+`go worker(args...)` starts a Go-style worker: a separate OS thread with its own interpreter, running the named function with the evaluated arguments. Workers share functions and `struct` definitions, but not variables — arguments are snapshotted into the worker, and values travel between workers through channels:
+
+```side
+fn worker [ch] {
+    set msg = ch.receive();
+    if [ msg.is_some() ] {
+        ch.send("pong: " + msg.unwrap());
+    }
+}
+
+set ch = channel();          # unbuffered: send waits for a receiver
+go worker($ch);
+ch.send("ping");
+print(ch.receive().unwrap()); # pong: ping
+```
+
+Channels are created with `channel([capacity])` (`channel()` is unbuffered, `channel(4)` buffers four values) and have:
+
+- `send(value)` — blocks until the value is accepted (or a buffer slot is free); fails on a closed channel.
+- `try_send(value)` — non-blocking, returns `true` when accepted and `false` when full or unbuffered.
+- `receive()` — blocks for the next value; returns `Option` (`Some(value)`, or `None` once the channel is closed and drained).
+- `try_receive()` — non-blocking `Option` (`None` when empty).
+- `close()`, `is_closed()`, `len()`, `capacity()`.
+
+Values sent through a channel or passed to `go` are deep-copied into a plain snapshot: ints, floats, strings, f-strings, bools, `null`, arrays, vecs, dicts, `Result`, `Option`, structs and channels themselves (a channel is a shared handle, so it can be passed to workers). Native handles (`file`, `process`, `connection`, `listener`, `library`, `buffer`) cannot be transferred. Each worker has its own `variables` and stack; it can use builtins, structs, functions, commands and `print`. The script waits for all spawned workers before exiting, and an uncaught error in a worker fails the script with the worker name and its trace. `go` followed by anything other than `name(...)` (for example `go build`) is still a normal command.
+
 ### Server sockets
 
 `#include std::net` — TCP servers and clients:

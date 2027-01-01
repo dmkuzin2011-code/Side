@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use regex::Regex;
 
@@ -17,7 +19,9 @@ use super::ast::{
 use super::lexer::Part;
 use super::modules::SourceMap;
 use super::stdlib::native::{self, ExternLibrary};
-use super::value::{FileHandle, FileMode, StdResult, StructInstance, Value};
+use super::value::{
+    FileHandle, FileMode, StdResult, StructInstance, TransferValue, Value,
+};
 
 /// Identity-style hasher for interned symbols: avoids SipHash on every variable access
 #[derive(Default)]
@@ -131,6 +135,38 @@ struct Function {
     line: usize,
 }
 
+struct WorkerHandle {
+    line: usize,
+    name: String,
+    handle: JoinHandle<Result<(), String>>,
+}
+
+struct WorkerRunner;
+
+impl CommandRunner for WorkerRunner {
+    fn run(&mut self, _line: usize, name: &str, args: &[String]) -> Result<i32, String> {
+        let status = Command::new(super::stdlib::resolve_program(name))
+            .args(args)
+            .status()
+            .map_err(|e| format!("failed to start `{name}`: {e}"))?;
+        Ok(status.code().unwrap_or(-1))
+    }
+
+    fn capture(
+        &mut self,
+        _line: usize,
+        name: &str,
+        args: &[String],
+    ) -> Result<(i32, String), String> {
+        let output = Command::new(super::stdlib::resolve_program(name))
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to start `{name}`: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        Ok((output.status.code().unwrap_or(-1), stdout))
+    }
+}
+
 #[allow(dead_code)]
 pub fn execute(program: &Program, runner: &mut dyn CommandRunner) -> Result<(), RuntimeError> {
     execute_with_args(program, runner, &[])
@@ -172,6 +208,113 @@ pub fn execute_with_context(
     source_map: &SourceMap,
     context: Option<&RunContext>,
 ) -> Result<(), RuntimeError> {
+    let mut interpreter = create_interpreter(program, runner, args, source_map);
+    if let Some(context) = context {
+        interpreter.call_hook("hook_before_run", context, 0, None)?;
+    }
+    let outcome = interpreter.exec_block(&program.stmts);
+    let flow = match outcome {
+        Ok(flow) => flow,
+        Err(mut error) => {
+            if error.trace.is_empty() {
+                let (file, line) = source_map.resolve(error.line);
+                error.line = line;
+                error.trace.push(ErrorFrame {
+                    function: "main".to_string(),
+                    line,
+                    file,
+                });
+            }
+            if let Some(context) = context {
+                let message = error.to_string();
+                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
+                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
+            }
+            return Err(error);
+        }
+    };
+    let with_main_frame = |mut error: RuntimeError, line: usize| {
+        let (file, resolved) = source_map.resolve(line);
+        error.trace.push(ErrorFrame {
+            function: "main".to_string(),
+            line: resolved,
+            file,
+        });
+        error
+    };
+    let result = match flow {
+        Flow::Next | Flow::Exit => interpreter.run_entry_main(),
+        Flow::Break(line) => Err(with_main_frame(
+            RuntimeError::new(line, "`break` outside of a loop"),
+            line,
+        )),
+        Flow::Continue(line) => Err(with_main_frame(
+            RuntimeError::new(line, "`continue` outside of a loop"),
+            line,
+        )),
+        Flow::Return(line, _) => Err(with_main_frame(
+            RuntimeError::new(line, "`return` outside of a function"),
+            line,
+        )),
+    };
+    let result = match result {
+        Ok(()) => interpreter.join_workers().map_err(|error| {
+            let line = error.line;
+            with_main_frame(error, line)
+        }),
+        Err(error) => Err(error),
+    };
+    if let Some(context) = context {
+        match &result {
+            Ok(()) => {
+                let _ = interpreter.call_hook("hook_after_run", context, 0, None);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
+                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
+            }
+        }
+    }
+    result
+}
+
+/// Runs one worker function on a fresh interpreter with its own thread-local state
+pub fn run_worker_function(
+    program: Arc<Program>,
+    source_map: SourceMap,
+    function: Symbol,
+    args: Vec<TransferValue>,
+) -> Result<(), RuntimeError> {
+    let mut runner = WorkerRunner;
+    let line = program
+        .stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            Stmt::Function { line, name, .. } if *name == function => Some(*line),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let mut interpreter = create_interpreter(&program, &mut runner, &[], &source_map);
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        values.push(
+            arg.into_value()
+                .map_err(|message| RuntimeError::new(line, message))?,
+        );
+    }
+    let result = interpreter.call_function(line, function, values);
+    let joined = interpreter.join_workers();
+    result?;
+    joined
+}
+
+fn create_interpreter<'a>(
+    program: &'a Program,
+    runner: &'a mut dyn CommandRunner,
+    args: &[String],
+    source_map: &'a SourceMap,
+) -> Interpreter<'a> {
     let mut functions: SymbolMap<Rc<Function>> = SymbolMap::default();
     for stmt in &program.stmts {
         if let Stmt::Function {
@@ -234,12 +377,15 @@ pub fn execute_with_context(
         .iter()
         .map(|name| Rc::from(name.as_str()))
         .collect();
-    let mut interpreter = Interpreter {
+    Interpreter {
         runner,
         variables: SymbolMap::default(),
         functions,
         structs,
         struct_methods,
+        worker_program: Arc::new(program.clone()),
+        worker_source_map: source_map.clone(),
+        workers: Vec::new(),
         externs: HashMap::new(),
         extern_functions: HashMap::new(),
         last_status: Cell::new(0),
@@ -253,68 +399,7 @@ pub fn execute_with_context(
         none_sym: interner.lookup("None"),
         args_sym: interner.lookup("args"),
         main_sym: interner.lookup("main"),
-    };
-    if let Some(context) = context {
-        interpreter.call_hook("hook_before_run", context, 0, None)?;
     }
-    let outcome = interpreter.exec_block(&program.stmts);
-    let flow = match outcome {
-        Ok(flow) => flow,
-        Err(mut error) => {
-            if error.trace.is_empty() {
-                let (file, line) = source_map.resolve(error.line);
-                error.line = line;
-                error.trace.push(ErrorFrame {
-                    function: "main".to_string(),
-                    line,
-                    file,
-                });
-            }
-            if let Some(context) = context {
-                let message = error.to_string();
-                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
-                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
-            }
-            return Err(error);
-        }
-    };
-    let with_main_frame = |mut error: RuntimeError, line: usize| {
-        let (file, resolved) = source_map.resolve(line);
-        error.trace.push(ErrorFrame {
-            function: "main".to_string(),
-            line: resolved,
-            file,
-        });
-        error
-    };
-    let result = match flow {
-        Flow::Next | Flow::Exit => interpreter.run_entry_main(),
-        Flow::Break(line) => Err(with_main_frame(
-            RuntimeError::new(line, "`break` outside of a loop"),
-            line,
-        )),
-        Flow::Continue(line) => Err(with_main_frame(
-            RuntimeError::new(line, "`continue` outside of a loop"),
-            line,
-        )),
-        Flow::Return(line, _) => Err(with_main_frame(
-            RuntimeError::new(line, "`return` outside of a function"),
-            line,
-        )),
-    };
-    if let Some(context) = context {
-        match &result {
-            Ok(()) => {
-                let _ = interpreter.call_hook("hook_after_run", context, 0, None);
-            }
-            Err(error) => {
-                let message = error.to_string();
-                let _ = interpreter.call_hook("hook_on_error", context, 1, Some(&message));
-                let _ = interpreter.call_hook("hook_after_run", context, 1, Some(&message));
-            }
-        }
-    }
-    result
 }
 
 struct Interpreter<'a> {
@@ -323,6 +408,9 @@ struct Interpreter<'a> {
     functions: SymbolMap<Rc<Function>>,
     structs: HashMap<String, Rc<StructDef>>,
     struct_methods: HashMap<String, HashMap<String, Symbol>>,
+    worker_program: Arc<Program>,
+    worker_source_map: SourceMap,
+    workers: Vec<WorkerHandle>,
     externs: HashMap<String, Rc<RefCell<ExternLibrary>>>,
     extern_functions: HashMap<String, (Rc<RefCell<ExternLibrary>>, ExternFn)>,
     last_status: Cell<i64>,
@@ -518,6 +606,44 @@ impl Interpreter<'_> {
                 Ok(Flow::Next)
             }
             Stmt::Function { .. } | Stmt::Struct { .. } => Ok(Flow::Next),
+            Stmt::Go { line, name, args } => {
+                let function_name = self.interner.name(*name).to_string();
+                if !self.functions.contains_key(name) {
+                    return Err(RuntimeError::new(
+                        *line,
+                        format!("unknown worker function `{function_name}`"),
+                    ));
+                }
+                let mut transfer_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    let value = self.eval(arg, *line)?;
+                    transfer_args.push(TransferValue::from_value(&value).map_err(|message| {
+                        RuntimeError::new(*line, message)
+                    })?);
+                }
+                let program = self.worker_program.clone();
+                let source_map = self.worker_source_map.clone();
+                let symbol = *name;
+                let worker_name = function_name.clone();
+                let handle = std::thread::Builder::new()
+                    .name(format!("side-{function_name}"))
+                    .spawn(move || {
+                        run_worker_function(program, source_map, symbol, transfer_args)
+                            .map_err(|error| error.to_string())
+                    })
+                    .map_err(|error| {
+                        RuntimeError::new(
+                            *line,
+                            format!("failed to spawn worker `{function_name}`: {error}"),
+                        )
+                    })?;
+                self.workers.push(WorkerHandle {
+                    line: *line,
+                    name: worker_name,
+                    handle,
+                });
+                Ok(Flow::Next)
+            }
             Stmt::Extern {
                 line,
                 library,
@@ -1065,6 +1191,28 @@ impl Interpreter<'_> {
         let library = library.borrow();
         native::call_extern(&library, &symbol, &param_names, function.ret, &args)
             .map_err(|message| RuntimeError::new(line, message))
+    }
+
+    fn join_workers(&mut self) -> Result<(), RuntimeError> {
+        let workers = std::mem::take(&mut self.workers);
+        for worker in workers {
+            match worker.handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(message)) => {
+                    return Err(RuntimeError::new(
+                        worker.line,
+                        format!("worker `{}` failed: {message}", worker.name),
+                    ));
+                }
+                Err(_) => {
+                    return Err(RuntimeError::new(
+                        worker.line,
+                        format!("worker `{}` panicked", worker.name),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Calls a plugin hook when the script defines one, passing the run context dict

@@ -246,7 +246,7 @@ if [ tasks.contains("build") ] {
 
 ### Types and operators
 
-- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `fstring` (`f"hi {name}"`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`, `buffer`.
+- Types: `int` (`42`), `float` (`3.14`), `bool` (`true`/`false`), `string` (`"hi"` / `'hi'`), `fstring` (`f"hi {name}"`), `array` (fixed size), `vec` (dynamic list), `dict`, `result`, `option`, `file`, `process`, `listener`, `connection`, `library`, `buffer`, and user-defined `struct` types.
 - Integer literals: decimal (`42`), hex (`0x5f3759df`), binary (`0b1010`), octal (`0o17`), with `_` separators (`1_000_000`, `1_000.5`). Prefixed literals wrap to 64-bit two's complement, so `0xFFFFFFFFFFFFFFFF` is `-1` — handy for C flags and masks.
 - Variables: `set name = "World"`, interpolated as `$name`, `${name}` or `"Hello, $name!"`. In expressions a variable may be written with or without `$` (`$name` or `name`); the command form (`print $name;`) still requires `$`. Index assignment: `set a[0] = 5`, `set d["k"] = 1`.
 - Operators: `+ - * / %` (int stays int, mixing with float promotes to float, `+` joins strings and concatenates arrays/vecs), comparisons `== != < <= > >=`, logic `&& || !`, parentheses.
@@ -355,6 +355,45 @@ if [ r.is_ok() ] { print r.unwrap(); }       # 5
 Functions are local: parameters and variables set inside a function do not leak outside, and functions can be called before their declaration. `Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err`; `Option` (`Some(x)` / `None`) has `is_some`, `is_none`, `unwrap`, `unwrap_or`.
 
 A function named `main` is reserved: if the script defines it and does not call it itself, it runs after the top-level statements and its `Result` decides the exit status (`Ok` → 0, `Err(message)` → error and exit code 1). See [Processes](#processes).
+
+### Structs and methods
+
+`struct` declares a named record with default field values; calling the struct name constructs a new instance, passing fields positionally (omitted fields use their defaults, fields without `=` default to `null`):
+
+```side
+struct Point {
+    set x = 0
+    set y = 0
+}
+
+set p = Point(1, 2);
+set origin = Point();
+print($p.x, $p.y);          # 1 2
+print(typeof($p));          # Point
+print($p);                  # Point { x: 1, y: 2 }
+```
+
+Methods are functions named `Struct::method` whose first parameter is `self`; `self` is bound to the instance, so fields are read as `self.x` and mutated with `set self.x = …`. Both `p.move(3, 4)` and the explicit `Point::move($p, 3, 4)` call the same method:
+
+```side
+fn Point::move [self; dx; dy] {
+    set self.x = self.x + $dx;
+    set self.y = self.y + $dy;
+    return self;
+}
+
+fn Point::describe [self] {
+    return f"Point({self.x}, {self.y})";
+}
+
+set p = Point(1, 2);
+p.move(3, 4);
+print(p.describe());        # Point(4, 6)
+Point::move($p, 1, 1);
+print($p.describe());       # Point(5, 7)
+```
+
+Structs are **reference values**: assigning a struct to another variable, passing it to a function, or putting it into a `vec`/`dict` shares the same instance, so mutations are visible through every reference. `==` compares the type name and all fields; `str($p)` produces `Point { x: …, y: … }`. Field access and assignment work on variables, nested fields (`line.end.x`) and collection elements (`set items[0].y = 1`); reading or writing an unknown field is a runtime error. Default field expressions are evaluated for each new instance, so `set items = Vec[]` gives every instance its own vec.
 
 ### Match
 

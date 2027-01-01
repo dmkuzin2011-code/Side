@@ -105,6 +105,12 @@ pub enum Expr {
     Template(Vec<Part>),
     /// Python-like f-string: `f"hello {name}"`
     FString(Vec<FStringPart>),
+    /// Field access on a struct: `self.x`, `point.x`
+    Field {
+        line: usize,
+        object: Box<Expr>,
+        name: String,
+    },
     /// Output of `$(command args...)`, trimmed
     Capture {
         line: usize,
@@ -242,7 +248,29 @@ pub struct ExternFn {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LValue {
     Var(Symbol),
-    Index { name: Symbol, index: Expr },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Field {
+        object: Box<Expr>,
+        name: String,
+    },
+}
+
+/// One field in a `struct` declaration: `set x = 0` or `set x`
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDef {
+    pub name: String,
+    pub default: Option<Expr>,
+}
+
+/// Runtime description of a `struct` type
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub line: usize,
+    pub fields: Vec<FieldDef>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -297,6 +325,12 @@ pub enum Stmt {
         name: Symbol,
         params: Vec<Param>,
         body: Vec<Stmt>,
+    },
+    /// `struct Point { set x = 0; set y = 0 }`
+    Struct {
+        line: usize,
+        name: Symbol,
+        fields: Vec<FieldDef>,
     },
     Extern {
         line: usize,

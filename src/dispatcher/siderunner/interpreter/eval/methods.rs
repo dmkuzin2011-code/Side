@@ -1029,7 +1029,10 @@ impl Interpreter<'_> {
                 }
                 _ => Err(no_method(method, "process", line)),
             },
-            other => Err(no_method(method, other.type_name(), line)),
+            Value::Struct(instance) => {
+                self.call_struct_method(line, instance, method, args)
+            }
+            other => Err(no_method(method, &other.type_name(), line)),
         }
     }
 }

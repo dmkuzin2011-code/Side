@@ -94,10 +94,22 @@ impl<'a> Analyzer<'a> {
             Stmt::Set {
                 line, target, value, ..
             } => {
-                if let LValue::Index { index, .. } = target {
-                    self.expr(index, ctx, *line);
+                match target {
+                    LValue::Index { object, index } => {
+                        self.expr(object, ctx, *line);
+                        self.expr(index, ctx, *line);
+                    }
+                    LValue::Field { object, .. } => self.expr(object, ctx, *line),
+                    LValue::Var(_) => {}
                 }
                 self.expr(value, ctx, *line);
+            }
+            Stmt::Struct { line, fields, .. } => {
+                for field in fields {
+                    if let Some(default) = &field.default {
+                        self.expr(default, ctx, *line);
+                    }
+                }
             }
             Stmt::ExprStmt { line, expr } => self.expr(expr, ctx, *line),
             Stmt::If {
@@ -208,6 +220,7 @@ impl<'a> Analyzer<'a> {
         match expr {
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Var(_) => {}
             Expr::Template(_) => {}
+            Expr::Field { line, object, .. } => self.expr(object, ctx, *line),
             Expr::FString(parts) => {
                 for part in parts {
                     if let FStringPart::Expr(expr) = part {
@@ -537,6 +550,7 @@ fn stmt_line(stmt: &Stmt) -> usize {
         | Stmt::Switch { line, .. }
         | Stmt::Match { line, .. }
         | Stmt::Function { line, .. }
+        | Stmt::Struct { line, .. }
         | Stmt::Extern { line, .. }
         | Stmt::Try { line, .. }
         | Stmt::Return { line, .. }

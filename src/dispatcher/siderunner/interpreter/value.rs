@@ -105,6 +105,32 @@ pub enum Value {
     Connection(Rc<RefCell<ConnectionHandle>>),
     Library(Rc<RefCell<LibraryHandle>>),
     Buffer(Rc<RefCell<BufferHandle>>),
+    Struct(Rc<RefCell<StructInstance>>),
+}
+
+/// Instance of a user-defined `struct`: shared by reference, fields keep declaration order
+#[derive(Debug, Clone)]
+pub struct StructInstance {
+    pub type_name: String,
+    pub fields: Vec<(String, Value)>,
+}
+
+impl StructInstance {
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value)
+    }
+
+    pub fn set(&mut self, name: &str, value: Value) -> bool {
+        if let Some((_, slot)) = self.fields.iter_mut().find(|(field, _)| field == name) {
+            *slot = value;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +195,17 @@ impl PartialEq for Value {
             (Value::Connection(a), Value::Connection(b)) => Rc::ptr_eq(a, b),
             (Value::Library(a), Value::Library(b)) => Rc::ptr_eq(a, b),
             (Value::Buffer(a), Value::Buffer(b)) => Rc::ptr_eq(a, b),
+            (Value::Struct(a), Value::Struct(b)) => {
+                Rc::ptr_eq(a, b) || {
+                    let a = a.borrow();
+                    let b = b.borrow();
+                    a.type_name == b.type_name
+                        && a.fields.len() == b.fields.len()
+                        && a.fields
+                            .iter()
+                            .all(|(name, value)| b.get(name) == Some(value))
+                }
+            }
             _ => false,
         }
     }
@@ -214,7 +251,8 @@ impl Value {
             | Value::Listener(_)
             | Value::Connection(_)
             | Value::Library(_)
-            | Value::Buffer(_) => true,
+            | Value::Buffer(_)
+            | Value::Struct(_) => true,
         }
     }
 
@@ -255,10 +293,19 @@ impl Value {
                 Ok(size) => format!("Buffer({size})"),
                 Err(_) => "Buffer(freed)".into(),
             },
+            Value::Struct(instance) => {
+                let instance = instance.borrow();
+                let fields: Vec<String> = instance
+                    .fields
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {}", value.to_text()))
+                    .collect();
+                format!("{} {{ {} }}", instance.type_name, fields.join(", "))
+            }
         }
     }
 
-    pub fn type_name(&self) -> &'static str {
+    pub fn type_name(&self) -> String {
         match self {
             Value::Int(_) => "int",
             Value::Float(_) => "float",
@@ -279,6 +326,8 @@ impl Value {
             Value::Connection(_) => "connection",
             Value::Library(_) => "library",
             Value::Buffer(_) => "buffer",
+            Value::Struct(instance) => return instance.borrow().type_name.clone(),
         }
+        .to_string()
     }
 }

@@ -1,8 +1,8 @@
 use std::fmt;
 
 use super::ast::{
-    BinaryOp, Expr, ExternFn, ExternType, FStringPart, Interner, LValue, Param, Pattern, Program,
-    Stmt, Symbol, UnaryOp,
+    BinaryOp, Expr, ExternFn, ExternType, FStringPart, FieldDef, Interner, LValue, Param, Pattern,
+    Program, Stmt, Symbol, UnaryOp,
 };
 use super::lexer::{FPart, Part, Token, TokenKind, Word, lex};
 
@@ -241,6 +241,15 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     if let Some(name) = word.var_name() {
         return Ok(Expr::Var(self.interner.intern(name)));
     }
+    if !word.quoted
+        && let [Part::Var(variable), Part::Text(tail)] = word.parts.as_slice()
+        && let Some(tail) = tail.strip_prefix('.')
+        && !tail.is_empty()
+        && tail.split('.').all(is_ident)
+    {
+        let base = Expr::Var(self.interner.intern(variable));
+        return Ok(self.field_chain(base, tail, word.line));
+    }
     if let Some(text) = word.plain() {
         if text == "true" {
             return Ok(Expr::Bool(true));
@@ -258,6 +267,9 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             });
         }
         if text.contains('.') {
+            if let Some(expr) = self.dotted_ident_expr(text, word.line) {
+                return Ok(expr);
+            }
             let cleaned = text.replace('_', "");
             if let Ok(number) = cleaned.parse::<f64>() {
                 return Ok(Expr::Float(number));
@@ -417,6 +429,7 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("match") => Some("match"),
             Some("set") => Some("set"),
             Some("fn") => Some("fn"),
+            Some("struct") => Some("struct"),
             Some("extern") => Some("extern"),
             Some("try") => Some("try"),
             Some("return") => Some("return"),
@@ -456,6 +469,10 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             Some("fn") => {
                 self.advance();
                 self.parse_fn(line)
+            }
+            Some("struct") => {
+                self.advance();
+                self.parse_struct(line)
             }
             Some("extern") => {
                 self.advance();
@@ -514,15 +531,17 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                     if is_ident(text) || is_namespaced(text) {
                         return true;
                     }
-                    if let Some((object, method)) = text.rsplit_once('.') {
-                        return is_ident(object) && is_ident(method);
+                    if text.contains('.') && text.split('.').all(is_ident) {
+                        return true;
                     }
                 }
                 if let Some(name) = word.var_name() {
                     return is_ident(name);
                 }
                 if let [Part::Var(_), Part::Text(tail)] = word.parts.as_slice() {
-                    return tail.strip_prefix('.').is_some_and(is_ident);
+                    return tail
+                        .strip_prefix('.')
+                        .is_some_and(|tail| tail.split('.').all(is_ident));
                 }
                 false
             }
@@ -585,22 +604,24 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     }
 
     fn parse_set(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let name = self.expect_symbol("variable name after `set`")?;
-        let target = if matches!(self.peek().map(|t| &t.kind), Some(TokenKind::LBracket)) {
-            self.advance();
-            let index = self.parse_expr()?;
-            self.expect("`]` after the index", |kind| {
-                matches!(kind, TokenKind::RBracket)
-            })?;
-            LValue::Index { name, index }
-        } else {
-            LValue::Var(name)
+        let target_line = self.here();
+        let target_expr = self.parse_expr()?;
+        let target = match target_expr {
+            Expr::Var(name) => LValue::Var(name),
+            Expr::Index { object, index, .. } => LValue::Index { object, index },
+            Expr::Field { object, name, .. } => LValue::Field { object, name },
+            _ => {
+                return Err(ParseError {
+                    line: target_line,
+                    message: "invalid assignment target after `set`".into(),
+                });
+            }
         };
 
         if self.peek_op() != Some(Op::Assign) {
             return Err(ParseError {
                 line: self.here(),
-                message: "expected `=` after variable name".into(),
+                message: "expected `=` after assignment target".into(),
             });
         }
         self.advance();
@@ -611,6 +632,54 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
             target,
             value,
         })
+    }
+
+    fn parse_struct(&mut self, line: usize) -> Result<Stmt, ParseError> {
+        let name_text = self.expect_ident_word("struct name")?;
+        let name = self.interner.intern(&name_text);
+        self.expect("`{` to open the struct", |kind| {
+            matches!(kind, TokenKind::LBrace)
+        })?;
+        let mut fields = Vec::new();
+        loop {
+            self.skip_separators();
+            let Some(token) = self.peek() else {
+                return Err(ParseError {
+                    line: self.here(),
+                    message: "expected `}` to close the struct".into(),
+                });
+            };
+            if matches!(token.kind, TokenKind::RBrace) {
+                self.advance();
+                break;
+            }
+            if self.peek_keyword() != Some("set") {
+                return Err(ParseError {
+                    line: token.line,
+                    message: "expected `set <field>` inside struct".into(),
+                });
+            }
+            self.advance();
+            let field_line = self.here();
+            let field_name = self.expect_ident_word("field name")?;
+            let default = if self.peek_op() == Some(Op::Assign) {
+                self.advance();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            if !self.at_statement_boundary() {
+                return Err(ParseError {
+                    line: field_line,
+                    message: "expected `;` or end of line after struct field".into(),
+                });
+            }
+            fields.push(FieldDef {
+                name: field_name,
+                default,
+            });
+        }
+        Ok(Stmt::Struct { line, name, fields })
     }
 
     /// Parses `[ <condition> ] {` followed by the block body
@@ -882,7 +951,27 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
     }
 
     fn parse_fn(&mut self, line: usize) -> Result<Stmt, ParseError> {
-        let name = self.expect_symbol("function name")?;
+        let name_line = self.here();
+        let Some(word) = self.peek_plain().cloned() else {
+            return Err(ParseError {
+                line: name_line,
+                message: "expected function name".into(),
+            });
+        };
+        let Some(text) = word.plain().map(str::to_string) else {
+            return Err(ParseError {
+                line: name_line,
+                message: "expected function name".into(),
+            });
+        };
+        if !(is_ident(&text) || is_namespaced(&text)) {
+            return Err(ParseError {
+                line: name_line,
+                message: format!("invalid function name `{text}`"),
+            });
+        }
+        self.advance();
+        let name = self.interner.intern(&text);
         let params = self.parse_params()?;
 
         // Optional return type annotation: `-> Result<>`
@@ -1472,12 +1561,21 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                         }),
                     });
                 }
-                if let Some((object, method)) = text.rsplit_once('.') {
-                    if is_ident(object) && is_ident(method) {
+                if text.contains('.') {
+                    let segments: Vec<&str> = text.split('.').collect();
+                    if segments.len() >= 2 && segments.iter().all(|part| is_ident(part)) {
+                        let mut object = Expr::Var(self.interner.intern(segments[0]));
+                        for part in &segments[1..segments.len() - 1] {
+                            object = Expr::Field {
+                                line,
+                                object: Box::new(object),
+                                name: part.to_string(),
+                            };
+                        }
                         return Ok(Expr::MethodCall {
                             line,
-                            object: Box::new(Expr::Var(self.interner.intern(object))),
-                            method: method.to_string(),
+                            object: Box::new(object),
+                            method: segments.last().unwrap().to_string(),
                             args,
                         });
                     }
@@ -1498,12 +1596,21 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                 });
             }
             if let [Part::Var(variable), Part::Text(tail)] = word.parts.as_slice() {
-                if let Some(method) = tail.strip_prefix('.') {
-                    if is_ident(method) {
+                if let Some(tail) = tail.strip_prefix('.') {
+                    let segments: Vec<&str> = tail.split('.').collect();
+                    if !segments.is_empty() && segments.iter().all(|part| is_ident(part)) {
+                        let mut object = Expr::Var(self.interner.intern(variable));
+                        for part in &segments[..segments.len() - 1] {
+                            object = Expr::Field {
+                                line,
+                                object: Box::new(object),
+                                name: part.to_string(),
+                            };
+                        }
                         return Ok(Expr::MethodCall {
                             line,
-                            object: Box::new(Expr::Var(self.interner.intern(variable))),
-                            method: method.to_string(),
+                            object: Box::new(object),
+                            method: segments.last().unwrap().to_string(),
                             args,
                         });
                     }
@@ -1516,6 +1623,29 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
         }
 
         self.word_to_expr(&word)
+    }
+
+    fn field_chain(&mut self, base: Expr, tail: &str, line: usize) -> Expr {
+        let mut expr = base;
+        for part in tail.split('.') {
+            if !part.is_empty() {
+                expr = Expr::Field {
+                    line,
+                    object: Box::new(expr),
+                    name: part.to_string(),
+                };
+            }
+        }
+        expr
+    }
+
+    fn dotted_ident_expr(&mut self, text: &str, line: usize) -> Option<Expr> {
+        let segments: Vec<&str> = text.split('.').collect();
+        if segments.len() < 2 || !segments.iter().all(|part| is_ident(part)) {
+            return None;
+        }
+        let base = Expr::Var(self.interner.intern(segments[0]));
+        Some(self.field_chain(base, &segments[1..].join("."), line))
     }
 
     fn parse_call_args(&mut self) -> Result<Vec<Expr>, ParseError> {
@@ -1568,24 +1698,42 @@ fn word_to_expr(&mut self, word: &Word) -> Result<Expr, ParseError> {
                     };
                 }
                 Some(TokenKind::Word(word)) => {
-                    let Some(method) = word.plain().and_then(|text| text.strip_prefix('.')) else {
+                    let Some(tail) = word.plain().and_then(|text| text.strip_prefix('.')) else {
                         break;
                     };
-                    if !is_ident(method)
-                        || !matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::LParen))
-                    {
+                    let segments: Vec<String> =
+                        tail.split('.').map(str::to_string).collect();
+                    if segments.is_empty() || !segments.iter().all(|part| is_ident(part)) {
                         break;
                     }
-                    let method = method.to_string();
-                    self.advance();
-                    self.advance();
-                    let args = self.parse_call_args()?;
-                    expr = Expr::MethodCall {
-                        line,
-                        object: Box::new(expr),
-                        method,
-                        args,
-                    };
+                    if matches!(self.peek_at(1).map(|t| &t.kind), Some(TokenKind::LParen)) {
+                        self.advance();
+                        self.advance();
+                        let args = self.parse_call_args()?;
+                        let method = segments.last().unwrap().clone();
+                        for part in &segments[..segments.len() - 1] {
+                            expr = Expr::Field {
+                                line,
+                                object: Box::new(expr),
+                                name: part.clone(),
+                            };
+                        }
+                        expr = Expr::MethodCall {
+                            line,
+                            object: Box::new(expr),
+                            method,
+                            args,
+                        };
+                    } else {
+                        self.advance();
+                        for part in segments {
+                            expr = Expr::Field {
+                                line,
+                                object: Box::new(expr),
+                                name: part,
+                            };
+                        }
+                    }
                 }
                 _ => break,
             }

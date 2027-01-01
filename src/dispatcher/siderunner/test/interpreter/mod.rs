@@ -10,6 +10,7 @@ mod fstrings;
 mod hooks;
 mod packages;
 mod stdlib;
+mod structs;
 mod syntax;
 mod types;
 

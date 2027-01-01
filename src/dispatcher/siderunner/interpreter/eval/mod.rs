@@ -12,12 +12,12 @@ use regex::Regex;
 
 use super::ast::{
     BinaryOp, Expr, ExternFn, ExternType, FStringPart, Interner, LValue, Param, Pattern, Program,
-    Stmt, Symbol, UnaryOp,
+    Stmt, StructDef, Symbol, UnaryOp,
 };
 use super::lexer::Part;
 use super::modules::SourceMap;
 use super::stdlib::native::{self, ExternLibrary};
-use super::value::{FileHandle, FileMode, StdResult, Value};
+use super::value::{FileHandle, FileMode, StdResult, StructInstance, Value};
 
 /// Identity-style hasher for interned symbols: avoids SipHash on every variable access
 #[derive(Default)]
@@ -193,6 +193,42 @@ pub fn execute_with_context(
     }
 
     let interner = &program.interner;
+    let mut structs: HashMap<String, Rc<StructDef>> = HashMap::new();
+    for stmt in &program.stmts {
+        if let Stmt::Struct {
+            line,
+            name,
+            fields,
+        } = stmt
+        {
+            let struct_name = interner.name(*name).to_string();
+            structs.insert(
+                struct_name.clone(),
+                Rc::new(StructDef {
+                    name: struct_name,
+                    line: *line,
+                    fields: fields.clone(),
+                }),
+            );
+        }
+    }
+    let mut struct_methods: HashMap<String, HashMap<String, Symbol>> = HashMap::new();
+    for stmt in &program.stmts {
+        if let Stmt::Function { name, params, .. } = stmt {
+            let full = interner.name(*name);
+            if let Some((struct_name, method_name)) = full.split_once("::")
+                && structs.contains_key(struct_name)
+                && params
+                    .first()
+                    .is_some_and(|param| interner.name(param.name) == "self")
+            {
+                struct_methods
+                    .entry(struct_name.to_string())
+                    .or_default()
+                    .insert(method_name.to_string(), *name);
+            }
+        }
+    }
     let strings: Vec<Rc<str>> = interner
         .names()
         .iter()
@@ -202,6 +238,8 @@ pub fn execute_with_context(
         runner,
         variables: SymbolMap::default(),
         functions,
+        structs,
+        struct_methods,
         externs: HashMap::new(),
         extern_functions: HashMap::new(),
         last_status: Cell::new(0),
@@ -283,6 +321,8 @@ struct Interpreter<'a> {
     runner: &'a mut dyn CommandRunner,
     variables: SymbolMap<Value>,
     functions: SymbolMap<Rc<Function>>,
+    structs: HashMap<String, Rc<StructDef>>,
+    struct_methods: HashMap<String, HashMap<String, Symbol>>,
     externs: HashMap<String, Rc<RefCell<ExternLibrary>>>,
     extern_functions: HashMap<String, (Rc<RefCell<ExternLibrary>>, ExternFn)>,
     last_status: Cell<i64>,
@@ -322,10 +362,29 @@ impl Interpreter<'_> {
                     LValue::Var(name) => {
                         self.variables.insert(*name, value);
                     }
-                    LValue::Index { name, index } => {
-                        let container = self.lookup(*name, *line)?;
+                    LValue::Index { object, index } => {
+                        let container = self.eval(object, *line)?;
                         let index = self.eval(index, *line)?;
                         index_set(&container, index, value, *line)?;
+                    }
+                    LValue::Field { object, name } => {
+                        let container = self.eval(object, *line)?;
+                        let Value::Struct(instance) = container else {
+                            return Err(RuntimeError::new(
+                                *line,
+                                format!("{} has no field `{name}`", container.type_name()),
+                            ));
+                        };
+                        let mut instance = instance.borrow_mut();
+                        if !instance.set(name, value) {
+                            return Err(RuntimeError::new(
+                                *line,
+                                format!(
+                                    "struct `{}` has no field `{name}`",
+                                    instance.type_name
+                                ),
+                            ));
+                        }
                     }
                 }
                 Ok(Flow::Next)
@@ -458,7 +517,7 @@ impl Interpreter<'_> {
                 }
                 Ok(Flow::Next)
             }
-            Stmt::Function { .. } => Ok(Flow::Next),
+            Stmt::Function { .. } | Stmt::Struct { .. } => Ok(Flow::Next),
             Stmt::Extern {
                 line,
                 library,
@@ -661,6 +720,26 @@ impl Interpreter<'_> {
                 }
                 Ok(Value::FString(out.into()))
             }
+            Expr::Field {
+                line: field_line,
+                object,
+                name,
+            } => {
+                let object = self.eval(object, *field_line)?;
+                let Value::Struct(instance) = object else {
+                    return Err(RuntimeError::new(
+                        *field_line,
+                        format!("{} has no field `{name}`", object.type_name()),
+                    ));
+                };
+                let instance = instance.borrow();
+                instance.get(name).cloned().ok_or_else(|| {
+                    RuntimeError::new(
+                        *field_line,
+                        format!("struct `{}` has no field `{name}`", instance.type_name),
+                    )
+                })
+            }
             Expr::Capture {
                 line: capture_line,
                 name,
@@ -756,6 +835,11 @@ impl Interpreter<'_> {
                 for arg in args {
                     values.push(self.eval(arg, *call_line)?);
                 }
+                if !self.functions.contains_key(name)
+                    && let Some(def) = self.structs.get(self.interner.name(*name)).cloned()
+                {
+                    return self.construct_struct(*call_line, &def, values);
+                }
                 self.call_function(*call_line, *name, values)
             }
             Expr::MethodCall {
@@ -815,6 +899,65 @@ impl Interpreter<'_> {
                 }
             },
         }
+    }
+
+    fn construct_struct(
+        &mut self,
+        line: usize,
+        def: &StructDef,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        if args.len() > def.fields.len() {
+            return Err(RuntimeError::new(
+                line,
+                format!(
+                    "`{}` expects at most {} field(s), got {}",
+                    def.name,
+                    def.fields.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut fields = Vec::with_capacity(def.fields.len());
+        for (index, field) in def.fields.iter().enumerate() {
+            let value = if let Some(arg) = args.get(index) {
+                arg.clone()
+            } else if let Some(default) = &field.default {
+                self.eval(default, line)?
+            } else {
+                Value::Null
+            };
+            fields.push((field.name.clone(), value));
+        }
+        Ok(Value::Struct(Rc::new(RefCell::new(StructInstance {
+            type_name: def.name.clone(),
+            fields,
+        }))))
+    }
+
+    fn call_struct_method(
+        &mut self,
+        line: usize,
+        instance: Rc<RefCell<StructInstance>>,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        let type_name = instance.borrow().type_name.clone();
+        let symbol = self
+            .struct_methods
+            .get(&type_name)
+            .and_then(|methods| methods.get(method))
+            .copied();
+        let Some(symbol) = symbol else {
+            return Err(RuntimeError::new(
+                line,
+                format!("`{type_name}` has no method `{method}`"),
+            ));
+        };
+        let mut call_args = Vec::with_capacity(args.len() + 1);
+        call_args.push(Value::Struct(instance));
+        call_args.extend(args);
+        self.call_function(line, symbol, call_args)
     }
 
     fn call_function(

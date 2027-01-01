@@ -784,3 +784,28 @@ fn exists_checks_paths() {
     assert_eq!(calls, vec!["echo yes"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn call_invokes_functions_by_name() {
+    let calls = run_program(
+        "fn add [a; b] {\n\
+           return $a + $b;\n\
+         }\n\
+         fn greet [name] {\n\
+           return \"hi \" + $name;\n\
+         }\n\
+         set sum = call(\"add\", 2, 3);\n\
+         set message = call(\"greet\", \"rose\");\n\
+         echo $sum $message;\n",
+    )
+    .unwrap();
+    assert_eq!(calls, vec!["echo 5 hi rose"]);
+}
+
+#[test]
+fn call_reports_unknown_functions_and_bad_names() {
+    let err = run_program("call(\"missing\");\n").unwrap_err();
+    assert!(err.contains("unknown function `missing`"), "{err}");
+    let err = run_program("call(42);\n").unwrap_err();
+    assert!(err.contains("call expects a function name string"), "{err}");
+}

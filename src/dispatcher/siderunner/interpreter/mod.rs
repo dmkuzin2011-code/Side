@@ -1,3 +1,4 @@
+mod analyzer;
 mod ast;
 mod eval;
 mod formatter;
@@ -10,6 +11,7 @@ mod value;
 
 // Public surface of the interpreter; some items are used only by the test module
 #[allow(unused_imports)]
+pub use analyzer::{Warning, analyze};
 pub use ast::{BinaryOp, Expr, LValue, Param, Pattern, Stmt, UnaryOp};
 #[allow(unused_imports)]
 pub use eval::{

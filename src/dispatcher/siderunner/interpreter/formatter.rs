@@ -64,6 +64,8 @@ fn is_keyword(word: &str) -> bool {
             | "case"
             | "match"
             | "extern"
+            | "try"
+            | "catch"
             | "return"
             | "break"
             | "continue"
@@ -110,7 +112,9 @@ fn is_reserved_name(word: &str) -> bool {
                 | "chr"
                 | "ord"
                 | "int"
+                | "try_int"
                 | "float"
+                | "try_float"
                 | "bool"
                 | "typeof"
                 | "File"
@@ -415,7 +419,7 @@ fn split_segments(tokens: Vec<Tok>) -> Vec<Vec<Tok>> {
                 i += 1;
                 let continues = matches!(
                     tokens.get(i),
-                    Some(Tok::Word(word)) if word == "else" || word == "elif"
+                    Some(Tok::Word(word)) if word == "else" || word == "elif" || word == "catch"
                 );
                 if !continues {
                     segments.push(std::mem::take(&mut current));
@@ -776,6 +780,8 @@ fn render_expression(tokens: &[Tok], dollar: bool, known: &HashSet<String>) -> S
                     fn_params_next = false;
                 } else if fn_name_pending {
                     fn_name_pending = false;
+                    fn_params_next = true;
+                } else if word == "catch" {
                     fn_params_next = true;
                 } else {
                     fn_params_next = false;

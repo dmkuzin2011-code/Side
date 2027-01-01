@@ -1,5 +1,6 @@
 use super::super::interpreter::*;
 
+mod analyzer;
 mod automation;
 mod entry;
 mod errors;

@@ -136,3 +136,10 @@ fn formatter_keeps_slash_comments() {
     let expected = "// top comment\nset x = 1; // trailing\n/* block\n   comment */\nset y = 2;\n";
     assert_eq!(format(source), expected);
 }
+
+#[test]
+fn formatter_keeps_try_catch() {
+    let source = "try{\nset x = 1 / 0;\n}catch[e]{\nprint(\"err:\",$e);\n}\n";
+    let expected = "try {\n    set x = 1 / 0;\n} catch [e] {\n    print(\"err:\", $e);\n}\n";
+    assert_eq!(format(source), expected);
+}

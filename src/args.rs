@@ -19,6 +19,9 @@ pub enum Commands {
         target: String,
         #[arg(long)]
         dry_run: bool,
+        /// Run the static safety analyzer first and abort on warnings
+        #[arg(long)]
+        strict: bool,
         /// Extra arguments passed to the script (place them after `--`)
         #[arg(last = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -56,6 +59,9 @@ pub enum Commands {
 
     /// Check a script or task without running it (includes, syntax)
     Check { target: String },
+
+    /// Analyze a script or task for unsafe patterns without running it
+    Analyze { target: String },
 
     /// Format .side files (indent, spacing, `$` variables per scripts/main.toml)
     Fmt {

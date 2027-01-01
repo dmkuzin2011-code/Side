@@ -161,12 +161,18 @@ fn read_manifest(dir: &Path) -> Option<PackageManifest> {
 
 fn copy_dir_all(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("create {}: {e}", to.display()))?;
+    let to_canonical = fs::canonicalize(to).unwrap_or_else(|_| to.to_path_buf());
     let entries = fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("read {}: {e}", from.display()))?;
         let source = entry.path();
         let target = to.join(entry.file_name());
         if source.is_dir() {
+            if let Ok(canonical) = fs::canonicalize(&source)
+                && to_canonical.starts_with(&canonical)
+            {
+                continue;
+            }
             copy_dir_all(&source, &target)?;
         } else {
             fs::copy(&source, &target).map_err(|e| format!("copy {}: {e}", source.display()))?;
@@ -1647,6 +1653,17 @@ mod tests {
         let only_b = install_manifest(&manifest, &["b".into()], &venv2, &lock2).unwrap();
         assert_eq!(only_b.len(), 1);
         assert!(install_manifest(&manifest, &["missing".into()], &venv2, &lock2).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_dir_skips_destination_inside_source() {
+        let dir = temp_dir("self-copy");
+        fs::write(dir.join("rose.side"), "fn rose_new [] { return 1; }\n").unwrap();
+        let staging = dir.join(".venv").join(".rose.staging");
+        copy_dir_all(&dir, &staging).unwrap();
+        assert!(staging.join("rose.side").is_file());
+        assert!(!staging.join(".venv").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

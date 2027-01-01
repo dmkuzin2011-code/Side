@@ -272,6 +272,39 @@ impl Interpreter<'_> {
                 check_arity(name, &args, 0, 0, line)?;
                 Ok(Value::Mutex(Arc::new(LockShared::new())))
             }
+            "call" => {
+                if args.is_empty() {
+                    return Err(RuntimeError::new(
+                        line,
+                        "call expects a function name followed by arguments",
+                    ));
+                }
+                let function_name = match &args[0] {
+                    Value::Str(text) | Value::FString(text) => text.to_string(),
+                    other => {
+                        return Err(RuntimeError::new(
+                            line,
+                            format!(
+                                "call expects a function name string, got {}",
+                                other.type_name()
+                            ),
+                        ));
+                    }
+                };
+                let Some(symbol) = self.interner.lookup(&function_name) else {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("unknown function `{function_name}`"),
+                    ));
+                };
+                if !self.functions.contains_key(&symbol) {
+                    return Err(RuntimeError::new(
+                        line,
+                        format!("unknown function `{function_name}`"),
+                    ));
+                }
+                self.call_function(line, symbol, args[1..].to_vec())
+            }
             "spawn" => {
                 check_arity(name, &args, 1, 2, line)?;
                 let (Value::Str(program) | Value::FString(program)) = &args[0] else {

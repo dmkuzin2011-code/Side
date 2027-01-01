@@ -623,6 +623,16 @@ Channels are created with `channel([capacity])` (`channel()` is unbuffered, `cha
 - `try_receive()` — non-blocking `Option` (`None` when empty).
 - `close()`, `is_closed()`, `len()`, `capacity()`.
 
+`call(name, args...)` invokes a script function by its name string and returns its result; this enables dynamic dispatch such as routing tables and plugins:
+
+```side
+fn add [a; b] {
+    return $a + $b;
+}
+
+print(call("add", 2, 3)); // 5
+```
+
 `mutex()` creates a blocking lock that can be passed to workers or sent through channels:
 
 - `lock()` — waits until unlocked, then acquires it.

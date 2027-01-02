@@ -25,16 +25,24 @@ DefaultDirName={localappdata}\Side
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableDirPage=no
+DisableWelcomePage=no
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=side-{#MyAppVersion}-windows-setup
+SetupIconFile=assets\side.ico
+WizardImageFile=assets\side-wizard.bmp
+WizardSmallImageFile=assets\side-small.bmp
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+WizardSizePercent=150,150
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 SetupLogging=yes
+
+[Messages]
+WelcomeLabel2=This will install [name/ver] on your computer.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

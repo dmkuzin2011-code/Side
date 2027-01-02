@@ -30,6 +30,15 @@ side --version
 
 On Windows you can instead run `side-<version>-windows-setup.exe` from [Releases](https://github.com/dmkuzin2011-code/Side/releases): the installer copies `side.exe` and `pack.exe` to `%LOCALAPPDATA%\Side`, adds that folder to your user `PATH`, and includes an uninstaller. Restart your terminal after installing.
 
+On Linux and macOS, `install.sh` downloads the matching release zip and installs `side` and `pack` into `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dmkuzin2011-code/Side/main/install.sh -o install.sh
+sh install.sh
+```
+
+Use `sh install.sh --version 0.1.5` for a specific release, `--dir DIR` for another install folder, or `--uninstall` to remove `side` and `pack` from the install directory.
+
 Initialize a project in the current directory — this creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`) and `bin/`:
 
 ```sh

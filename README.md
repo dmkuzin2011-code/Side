@@ -28,6 +28,8 @@ export PATH="$PWD/side:$PATH"     # Windows: add the unpacked folder to PATH
 side --version
 ```
 
+On Windows you can instead run `side-<version>-windows-setup.exe` from [Releases](https://github.com/dmkuzin2011-code/Side/releases): the installer copies `side.exe` and `pack.exe` to `%LOCALAPPDATA%\Side`, adds that folder to your user `PATH`, and includes an uninstaller. Restart your terminal after installing.
+
 Initialize a project in the current directory — this creates `scripts/` (`main.toml`, `proxy.toml`, `hello.side`) and `bin/`:
 
 ```sh

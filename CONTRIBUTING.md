@@ -107,6 +107,14 @@ Convenience scripts run the release tests, build and package in one go:
 
 Both create `dist/side-<platform>.zip`.
 
+The Windows installer is built with Inno Setup (7 or 6) from `installer/side.iss`:
+
+```powershell
+iscc installer\side.iss /DMyAppVersion=0.1.5 /DMyReleaseDir=..\target\release
+```
+
+It creates `dist/side-<version>-windows-setup.exe` (per-user install, adds the install folder to the user PATH, bundles `side.exe` and `pack.exe`). The release workflow builds and publishes it automatically on version tags.
+
 ## Docker
 
 ```bash
